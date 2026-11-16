@@ -87,5 +87,29 @@ class TStateGranular8085SCA:
         
         self.trace_log.append(hamming_weight(self.accumulator) * 0.5)  # T4: Write-back
 
-    def get_trace(self):
-        return self.trace_log
+    def ana_b(self):
+        """ANA B: Bitwise logical AND execution with transition leakage model."""
+        self.trace_log = []
+        
+        # T1 & T2: Baseline cycles (11 elements)
+        self.trace_log.extend([1.6, 2.0, 1.0, 0.8, 2.8, 4.8, 2.4, 4.0, 5.0, 2.5, 2.0])
+        
+        # T3 & T4: ALU execution & write-back (7 elements, peaking at index 16)
+        old_acc = self.accumulator
+        self.accumulator = (self.accumulator & self.register_b) & 0xFF
+        hw_new = bin(self.accumulator).count('1')
+        cleared_bits = bin(old_acc & ~self.accumulator).count('1')
+        
+        self.trace_log.extend([
+            bin(old_acc).count('1') * 0.7,
+            hw_new * 1.2,
+            cleared_bits * 1.5,
+            0.9,
+            1.1,
+            (hw_new + cleared_bits) * 2.2,  # Index 16 peak
+            2.5                             # Index 17 write-back
+        ])
+
+def get_trace(self):
+    """Return the recorded power trace for the executed instruction."""
+    return self.trace_log

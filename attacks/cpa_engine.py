@@ -10,22 +10,49 @@ def pearson_correlation(x, y):
         return 0.0
     return cov / (std_x * std_y)
 
-def run_cpa_attack(plaintexts, trace_matrix, target_sample_index):
+def run_cpa_attack(plaintexts, trace_matrix, target_sample_index, operation_type='add'):
     """
-    Performs a brute-force Correlation Power Analysis attack 
-    across all 256 possible key bytes.
+    Performs a correlation power analysis attack across all 256 possible key bytes,
+    supporting operation-aware transition leakage models (add, sub, ana).
     """
     best_guess = None
     max_corr = 0.0
     
+    if target_sample_index >= trace_matrix.shape[1]:
+        target_sample_index = trace_matrix.shape[1] - 1
+    
     actual_power_column = trace_matrix[:, target_sample_index]
 
     for k_guess in range(256):
-        hypothesized_power = np.array([
-            bin((pt + k_guess) & 0xFF).count('1') for pt in plaintexts
-        ], dtype=float)
+        hyp_power = []
+        for pt in plaintexts:
+            if operation_type == 'add':
+                new_val = (pt + k_guess) & 0xFF
+                hw = bin(new_val).count('1')
+                hd = bin(pt ^ new_val).count('1')
+                hyp_power.append(hw + hd)
+            elif operation_type == 'sub':
+                new_val = (pt - k_guess) & 0xFF
+                hw = bin(new_val).count('1')
+                hd = bin(pt ^ new_val).count('1')
+                hyp_power.append(hw + hd)
+            elif operation_type == 'ana':
+                new_val = pt & k_guess
+                hw = bin(new_val).count('1')
+                hd = bin(pt ^ new_val).count('1')
+                hyp_power.append(hw + hd)
+            else:
+                raise ValueError(f"Unknown operation: {operation_type}")
+            
+        hyp_power = np.array(hyp_power, dtype=float)
         
-        corr = pearson_correlation(hypothesized_power, actual_power_column)
+        if np.std(hyp_power) == 0 or np.std(actual_power_column) == 0:
+            corr = 0.0
+        else:
+            corr_matrix = np.corrcoef(hyp_power, actual_power_column)
+            corr = corr_matrix[0, 1]
+            if np.isnan(corr):
+                corr = 0.0
         
         if abs(corr) > max_corr:
             max_corr = abs(corr)
