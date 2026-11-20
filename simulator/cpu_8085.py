@@ -1,4 +1,5 @@
 # simulator/cpu_8085.py
+import numpy as np
 
 def hamming_weight(byte_val):
     """Calculates the Hamming weight (number of active '1' bits) of a byte."""
@@ -106,10 +107,9 @@ class TStateGranular8085SCA:
             cleared_bits * 1.5,
             0.9,
             1.1,
-            (hw_new + cleared_bits) * 2.2,  # Index 16 peak
+            (2 * hw_new + cleared_bits) * 2.2,   # index 16  # Index 16 peak
             2.5                             # Index 17 write-back
         ])
 
-def get_trace(self):
-    """Return the recorded power trace for the executed instruction."""
-    return self.trace_log
+    def get_trace(self):
+        return np.array(self.trace_log, dtype=float)

@@ -40,7 +40,7 @@ def run_cpa_attack(plaintexts, trace_matrix, target_sample_index, operation_type
                 new_val = pt & k_guess
                 hw = bin(new_val).count('1')
                 hd = bin(pt ^ new_val).count('1')
-                hyp_power.append(hw + hd)
+                hyp_power.append(2 * hw + hd)
             else:
                 raise ValueError(f"Unknown operation: {operation_type}")
             
