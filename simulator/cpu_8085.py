@@ -79,5 +79,8 @@ class TStateGranular8085SCA:
     def cma(self):   self._unary(0x2F, lambda a: ~a, 1.4)
     def rlc(self):   self._unary(0x07, lambda a: (a << 1) | (a >> 7), 1.4)
 
-    def get_trace(self):
-        return np.array(self.trace_log, dtype=float)
+    def get_trace(self, noise_std=0.0):
+        t = np.array(self.trace_log, dtype=float)
+        if noise_std > 0:
+            t = t + np.random.normal(0, noise_std, size=t.shape)
+        return t
