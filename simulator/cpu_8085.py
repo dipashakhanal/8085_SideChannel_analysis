@@ -11,6 +11,8 @@ def hamming_distance(byte_a, byte_b):
 # name: (opcode, function(acc, reg_b) -> new acc, alpha (HW weight), beta (HD weight), scale)
 ALU_OPS = {
     'add': (0x80, lambda a, b: (a + b) & 0xFF, 1, 1, 1.5),
+    # in ALU_OPS, alongside 'add'
+    'adc': (0x88, lambda a, b: (a + b) & 0xFF, 1, 1, 1.5),   
     'sub': (0x90, lambda a, b: (a - b) & 0xFF, 1, 1, 1.6),
     'xra': (0xA8, lambda a, b: a ^ b,          1, 1, 1.4),
     'ana': (0xA0, lambda a, b: a & b,          2, 1, 2.2),
@@ -44,6 +46,17 @@ class TStateGranular8085SCA:
     def mvi_b(self, data):
         self._mvi(0x06, data)
         self.register_b = data & 0xFF
+
+    def _alu(self, name, carry_in=0):
+        opcode, func, alpha, beta, scale = ALU_OPS[name]
+        old = self.accumulator
+        raw = func(old, self.register_b) + (carry_in if name == 'adc' else 0)
+        new = raw & 0xFF
+        self.accumulator = new
+        self.trace_log.append(hamming_weight(opcode) * 0.9)
+        self.trace_log.append(hamming_weight(opcode) * 1.1)
+        self.trace_log.append((alpha*hamming_weight(new) + beta*hamming_distance(old, new)) * scale)
+        self.trace_log.append(hamming_weight(new) * 0.5)
 
     def _alu(self, name):
         """Generic 1-machine-cycle, 4 T-state ALU instruction using register B."""
