@@ -18,6 +18,7 @@ ALU_OPS = {
     'ana': (0xA0, lambda a, b: a & b,          2, 1, 2.2),
     'ora': (0xB0, lambda a, b: a | b,          1, 1, 1.5),
     'mov': (0x78, lambda a, b: b,              1, 1, 1.5),
+    
 }
 
 class TStateGranular8085SCA:
@@ -58,17 +59,7 @@ class TStateGranular8085SCA:
         self.trace_log.append((alpha*hamming_weight(new) + beta*hamming_distance(old, new)) * scale)
         self.trace_log.append(hamming_weight(new) * 0.5)
 
-    def _alu(self, name):
-        """Generic 1-machine-cycle, 4 T-state ALU instruction using register B."""
-        opcode, func, alpha, beta, scale = ALU_OPS[name]
-        old = self.accumulator
-        new = func(old, self.register_b) & 0xFF
-        self.accumulator = new
-        self.trace_log.append(hamming_weight(opcode) * 0.9)   # T1: fetch
-        self.trace_log.append(hamming_weight(opcode) * 1.1)   # T2: decode
-        self.trace_log.append((alpha * hamming_weight(new)
-                               + beta * hamming_distance(old, new)) * scale)  # T3: ALU
-        self.trace_log.append(hamming_weight(new) * 0.5)      # T4: write-back
+    
 
     def add_b(self):   self._alu('add')
     def sub_b(self):   self._alu('sub')
