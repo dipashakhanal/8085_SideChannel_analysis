@@ -11,7 +11,6 @@ def hamming_distance(byte_a, byte_b):
 # name: (opcode, function(acc, reg_b) -> new acc, alpha (HW weight), beta (HD weight), scale)
 ALU_OPS = {
     'add': (0x80, lambda a, b: (a + b) & 0xFF, 1, 1, 1.5),
-    # in ALU_OPS, alongside 'add'
     'adc': (0x88, lambda a, b: (a + b) & 0xFF, 1, 1, 1.5),   
     'sub': (0x90, lambda a, b: (a - b) & 0xFF, 1, 1, 1.6),
     'xra': (0xA8, lambda a, b: a ^ b,          1, 1, 1.4),
@@ -68,7 +67,7 @@ class TStateGranular8085SCA:
     def ora_b(self):   self._alu('ora')
     def mov_a_b(self): self._alu('mov')
 
-    # Key-independent instructions (negative controls)
+    # Key-independent instructions 
     def _unary(self, opcode, func, scale):
         old = self.accumulator
         new = func(old) & 0xFF

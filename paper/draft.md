@@ -1,12 +1,12 @@
 T-State Granular Power Analysis and Leakage Model Mismatch in 8-Bit Microprocessors: An 8085 Case Study
 Abstract:
-Side-Channel Analysis (SCA) attacks such as Correlation Power Analysis (CPA), exploit physical hardware properties,specifically power consumption variances in order to extract cryptographic keys from embedded systems. While modern security research frequently targets advanced 32-bit architectures, foundational 8-bit microprocessors offer transparent, glass-box environments for validating theoretical leakage models. This paper presents a modular, Python-based SCA research framework targeting the Intel 8085 architecture. By simulating fine-grained, T-state level machine cycles ($M_1$–$M_2$) and instruction execution states ($T_1$–$T_4$), we demonstrate successful end-to-end key recovery using Pearson correlation against simulated Hamming Weight and Hamming Distance power traces. Specifically, our CPA engine successfully extracts a target secret key (0x5C) during an ADD B instruction with a high correlation coefficient of $0.8843$ at the critical $T_3$ ALU state. Furthermore, we examine instruction-specific leakage phenomena, demonstrating how arithmetic operations like subtraction (SUB B) introduce model mismatches when paired with naive linear hypothesis models, underscoring the necessity of operation-aware leakage modeling.
+Side-Channel Analysis (SCA) attacks such as Correlation Power Analysis (CPA), exploit physical hardware properties,specifically power consumption variances in order to extract cryptographic keys from embedded systems. While modern security research frequently targets advanced 32-bit architectures, foundational 8-bit microprocessors offer transparent, glass-box environments for validating theoretical leakage models. This paper presents a modular, Python-based SCA research framework targeting the Intel 8085 architecture. By simulating fine-grained, T-state level machine cycles and instruction execution states, I demonstrate successful end-to-end key recovery using Pearson correlation against simulated Hamming Weight and Hamming Distance power traces. Specifically, the CPA engine successfully extracts a target secret key (0x5C) during multiple instruction cycles at critical ALU states. Furthermore, we examine instruction-specific leakage phenomena, demonstrating how arithmetic operations like subtraction (SUB B) and (ADC) introduce model mismatches when paired with naive linear hypothesis models, underscoring the necessity of operation-aware leakage modeling.
 1. Introduction
 The security of embedded cryptographic implementations relies heavily on the premise that computational complexity protects algorithmic keys from direct inspection. However, Differential Power Analysis (DPA) and Correlation Power Analysis (CPA), introduced by Kocher et al., bypass mathematical complexity by observing physical side-channel leakages emitted by CMOS switching gates during execution.Understanding these physical vulnerabilities requires bridging high-level algorithmic logic with low-level hardware execution. While commercial silicon or FPGA setups provide empirical power traces, they often introduce complex noise floors and measurement artifacts that obscure fundamental theoretical principles. To isolate and study the precise relationship between instruction-level execution and power dissipation, this work introduces a customizable, T-state granular simulation framework for the classic Intel 8085 microprocessor.
 The primary contributions of this paper include:
 A Modular T-State Simulation Framework: A decoupled architecture separating CPU logic (/simulator), statistical attack engines (/attacks), and hardware defense mechanisms (/countermeasures).
-Fine-Grained Leakage Modeling: Simulation of individual machine and clock cycles ($T_1$ through $T_4$), tracking internal register transitions and ALU register mixing via Hamming Weight and Hamming Distance formulations.
-Empirical CPA Key Recovery: Successful end-to-end key extraction for arithmetic instructions (ADD B), achieving strong correlation scores ($0.8843$) at the critical $T_3$ execution state.
+Fine-Grained Leakage Modeling: Simulation of individual machine and clock cycles (T1 through T4), tracking internal register transitions and ALU register mixing via Hamming Weight and Hamming Distance formulations.
+Empirical CPA Key Recovery: Successful end-to-end key extraction for arithmetic instructions 
 Analysis of Instruction-Specific Leakage & Model Mismatch: Investigation of how varying ALU behaviors (e.g., subtraction and two's complement mechanics) impact hypothesis accuracy, demonstrating the failure modes of naive linear models.
 
 
@@ -17,40 +17,14 @@ Root Cause (State-Based vs. Transition-Based Leakage): CMOS power dissipation du
 
 Resolution and Implication: Accurate cryptanalysis requires operation-aware, transition-fidelitous hypothesis models. By explicitly modeling the hardware-level arithmetic and combining output Hamming Weights with input-to-output Hamming Distances matching the target instruction, correlation is correctly restored to the true secret key. This highlights that hardware security evaluations must account for instruction-specific leakage profiles to prevent false security assurances
 
-**Why it worked**
 
-Your leakage model for the accumulator update is `HW(new) + HD(old, new)`, where `old = pt` and `new = pt & k`. AND can only clear bits, never set them, so every `1` bit in `pt` ends up in one of two groups:
-
-- **Kept** (key bit is 1): contributes to `HW(new) = HW(pt & k)`
-- **Cleared** (key bit is 0): contributes to `HD(pt, new) = HW(pt & ~k)`
-
-These two groups partition `pt`, so `HW(new) + HD = HW(pt)` for every key. With equal weights the key cancels exactly. Every guess produced the same hypothesis vector, so all 256 correlations tied and the strict `>` comparison left `0x00` as the winner.
-
-Weighting HW twice as heavily as HD breaks the symmetry:
-
-`2·HW(pt&k) + HW(pt&~k) = HW(pt) + HW(pt&k)`
-
-`HW(pt)` is the same for every guess, and `HW(pt&k)` is the key-dependent part. For the correct key, the hypothesis matches the simulated leakage exactly, so the correlation is 1. For wrong keys, `HW(pt&k')` differs, so the correlation drops.
-
-**Why ADD and SUB didn't have this problem**
-
-In `pt + k`, carries propagate between bit positions, so the output bits are not a subset of the input bits. Bits can flip 0→1 as well as 1→0, and `HW(new)` and `HD(pt, new)` become different, non-complementary functions of `k`. No partition identity exists, so no cancellation occurs. (XOR is a third case: `HD(pt, pt^k) = HW(k)` is constant across traces, so only the HW term leaks.)
-
-**Caveats for your paper**
-
-- The 2:1 weighting is a property of your simulator, not of AND in general. Real devices have unequal, unknown weights, which is why they usually don't hit this exact cancellation.
-- AND leaks only where `pt` has a 1 bit. If `pt_i = 0`, the output bit is 0 for either key bit, so each key bit is distinguishable in only about half the traces. This is why AND typically needs more traces than ADD.
-- Your simulator has no noise, so correlation 1.0 is idealized.
-
-**Note for your draft**
 
 > *Leakage model for bitwise AND.* For `A ← A & B` with the leakage model `L = α·HW(A_new) + β·HD(A_old, A_new)`, the update is monotone (it can only clear bits), so `HD(A_old, A_new) = HW(A_old & ~B)` and `HW(A_new) + HD = HW(A_old)`. When α = β, the key-dependent terms cancel and the model is key-independent, so CPA cannot distinguish key hypotheses (all correlations are equal). For α ≠ β, `L = (α−β)·HW(A_old & B) + β·HW(A_old)`, which restores key dependence through `HW(A_old & B)`. Unlike ADD/SUB, where carry propagation makes HW and HD independent functions of the key, AND/OR-type operations leak through this subset structure, and each key bit is observable only when the corresponding plaintext bit is 1.
 
-You didn't attach the new figures. With a fixed seed of 42, a full run of `plots.main()` should reproduce the same numbers, so I'm rerunning it here to check that before writing the comments.
 
-The comments below are based on a full run of `plots.main()` with seed 42. That run reproduced the values I read from your uploaded Fig. 5 and 6 (for example, DCR peaking at about 0.86 at `0xFF`), so yours should match if you ran it the same way. If your figures show different numbers, send them and I'll correct the text. Fig. 7 is the only new figure, and I haven't seen your copy of it.
 
-One correction to my earlier Fig. 5 text: ANA's mean rank at 100 traces is about 0.8, not 0.7.
+The comments below are based on a full run of `plots.main()` with seed 42.
+
 
 **Fig. 1: T-state traces**
 > Simulated 8085 power traces for six ALU instructions, each with 18 samples: 7 for `MVI B,key`, 7 for `MVI A,pt` and 4 for the ALU instruction. Grey lines are 20 noisy traces (σ = 3.0), the black line is the noiseless mean, and the dashed line marks the target sample T3 (index 16). The MVI phases are identical across instructions, since they leak only `HW(opcode)` and `HW(data)`. The instructions differ at T3, where the leakage `α·HW(result) + β·HD(old, result)` produces a pronounced peak, so T3 is the attack point.
