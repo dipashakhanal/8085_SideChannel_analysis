@@ -23,3 +23,24 @@ def run_cpa_attack(plaintexts, trace_matrix, target_sample_index, operation_type
             max_corr, best_guess = corr, k
 
     return best_guess, max_corr
+
+def run_cpa_attack_naive_slot(plaintexts, trace_matrix, n_shuffle, operation_type='add', slot=0):
+    """Naive attacker: always attacks the same fixed slot, ignoring that the real
+    op is actually at a random one of n_shuffle slots. idx is the T3-equivalent
+    sample for that slot in the shuffled trace layout (14 + slot*4 + 2)."""
+    idx = 14 + slot * 4 + 2
+    return run_cpa_attack(plaintexts, trace_matrix, idx, operation_type)
+
+
+def run_cpa_attack_best_of_slots(plaintexts, trace_matrix, n_shuffle, operation_type='add'):
+    """Alignment-aware attacker: tries every slot independently, keeps whichever
+    gives the strongest correlation. Defeats pure shuffling eventually -- just
+    needs more traces -- so this is the realistic 'how much does this actually
+    buy you' evaluation, not a strawman."""
+    best_guess, best_corr = 0, -1.0
+    for slot in range(n_shuffle):
+        idx = 14 + slot * 4 + 2
+        guess, corr = run_cpa_attack(plaintexts, trace_matrix, idx, operation_type)
+        if corr > best_corr:
+            best_corr, best_guess = corr, guess
+    return best_guess, best_corr
