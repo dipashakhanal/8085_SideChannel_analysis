@@ -6,7 +6,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Patch
-from countermeasures.countersteps import gen_shuffled_traces, run_cpa_attack_naive_slot, run_cpa_attack_best_of_slots
+from countermeasures.countersteps import gen_shuffled_traces, run_cpa_attack_naive_slot, run_cpa_attack_best_of_slots, slot_index
 
 from simulator.cpu_8085 import (
     ALU_OPS,
@@ -348,9 +348,25 @@ def plot_recovered_vs_secret(tables: Tables, n: int = 200, n_secrets: int = 24) 
 
 SHUFFLE_NS = [1, 2, 4, 8]
 
+def _fast_naive_slot(tables, pts, traces, slot=0):
+    idx = slot_index(slot)
+    c = corr_cols(tables.hyp["add"][pts], traces[:, idx])
+    return int(np.argmax(c))
+
+
+def _fast_best_of_slots(tables, pts, traces, n_shuffle):
+    best_guess, best_corr = 0, -1.0
+    for slot in range(n_shuffle):
+        c = corr_cols(tables.hyp["add"][pts], traces[:, slot_index(slot)])
+        k = int(np.argmax(c))
+        if c[k] > best_corr:
+            best_corr, best_guess = c[k], k
+    return best_guess
+
+
 def plot_shuffle_success_rate(tables: Tables) -> None:
     """Naive fixed-slot attack: success rate vs traces, for several shuffle orders N."""
-    from countermeasures.countersteps import gen_shuffled_traces, run_cpa_attack_naive_slot
+    from countermeasures.countersteps import gen_shuffled_traces, slot_index
     fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
     local_rng = np.random.default_rng(SEED + 1)
     for N in SHUFFLE_NS:
@@ -359,8 +375,7 @@ def plot_shuffle_success_rate(tables: Tables) -> None:
             ok = 0
             for _ in range(SUCCESS_TRIALS):
                 pts, traces = gen_shuffled_traces(TStateGranular8085SCA, SECRET_KEY, n, N, NOISE_STD, local_rng)
-                guess, _ = run_cpa_attack_naive_slot(pts, traces)
-                ok += int(guess == SECRET_KEY)
+                ok += int(_fast_naive_slot(tables, pts, traces) == SECRET_KEY)
             rates.append(ok / SUCCESS_TRIALS)
         n90 = next((n for n, r in zip(TRACE_COUNTS, rates) if r >= 0.9), f">{TRACE_COUNTS[-1]}")
         ax.plot(TRACE_COUNTS, rates, marker="o", label=f"N={N}  (N90={n90})")
@@ -374,17 +389,15 @@ def plot_shuffle_success_rate(tables: Tables) -> None:
 def plot_shuffle_naive_vs_aware(tables: Tables, n: int = 1000, trials: int = 100) -> None:
     """Naive fixed-slot vs alignment-aware (best-of-slots) attacker, at a fixed
     trace budget, across shuffle orders."""
-    from countermeasures.countersteps import gen_shuffled_traces, run_cpa_attack_naive_slot, run_cpa_attack_best_of_slots
+    from countermeasures.countersteps import gen_shuffled_traces, slot_index
     local_rng = np.random.default_rng(SEED + 2)
     naive_rates, aware_rates = [], []
     for N in SHUFFLE_NS:
         naive_ok = aware_ok = 0
         for _ in range(trials):
             pts, traces = gen_shuffled_traces(TStateGranular8085SCA, SECRET_KEY, n, N, NOISE_STD, local_rng)
-            g1, _ = run_cpa_attack_naive_slot(pts, traces)
-            g2, _ = run_cpa_attack_best_of_slots(pts, traces, N)
-            naive_ok += int(g1 == SECRET_KEY)
-            aware_ok += int(g2 == SECRET_KEY)
+            naive_ok += int(_fast_naive_slot(tables, pts, traces) == SECRET_KEY)
+            aware_ok += int(_fast_best_of_slots(tables, pts, traces, N) == SECRET_KEY)
         naive_rates.append(naive_ok / trials)
         aware_rates.append(aware_ok / trials)
 
@@ -397,6 +410,7 @@ def plot_shuffle_naive_vs_aware(tables: Tables, n: int = 1000, trials: int = 100
     ax.set(ylabel="Success rate", title=f"Naive vs alignment-aware attacker (N={n} traces, σ={NOISE_STD})")
     ax.legend()
     finish(fig, "09_shuffle_naive_vs_aware.png")
+
 # --------------------------------------------------------------------------- #
 def main() -> None:
     apply_style()
