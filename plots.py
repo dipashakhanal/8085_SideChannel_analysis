@@ -6,7 +6,8 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Patch
-from countermeasures.countersteps import gen_shuffled_traces, run_cpa_attack_naive_slot, run_cpa_attack_best_of_slots, slot_index
+from countermeasures.countersteps import gen_shuffled_traces, run_cpa_attack_naive_slot, run_cpa_attack_best_of_slots, slot_index, MASK_IDX, MASKED_RESULT_IDX
+
 
 from simulator.cpu_8085 import (
     ALU_OPS,
@@ -411,6 +412,50 @@ def plot_shuffle_naive_vs_aware(tables: Tables, n: int = 1000, trials: int = 100
     ax.legend()
     finish(fig, "09_shuffle_naive_vs_aware.png")
 
+def _hw_only_table(op='add'):
+    """HW(real result) only, per (plaintext, key) — this is what the masking
+    attacks' hypothesis actually uses (no HD term), unlike tables.hyp which
+    includes alpha*HW + beta*HD for the unmasked attacks elsewhere."""
+    _, func, alpha, _, _ = ALU_OPS[op]
+    return np.array([[alpha * hamming_weight(func(pt, k) & 0xFF) for k in range(256)] for pt in range(256)])
+
+
+def plot_masking_success_rate(tables: Tables) -> None:
+    """First-order (either share alone) vs second-order (combined) attack, success rate vs traces."""
+    from countermeasures.countersteps import gen_masked_traces
+    mask_counts = [200, 500, 1000, 2000, 5000, 10000, 20000, 40000]
+    trials = 40
+    HW_ONLY = _hw_only_table('add')   # built once, reused across every trial below
+
+    def fast_first_order(pts, traces, idx):
+        c = corr_cols(tables.hyp["add"][pts], traces[:, idx])
+        return int(np.argmax(c))
+
+    def fast_second_order(pts, traces, idx1=MASK_IDX, idx2=MASKED_RESULT_IDX):
+        L1, L2 = traces[:, idx1], traces[:, idx2]
+        combined = (L1 - L1.mean()) * (L2 - L2.mean())
+        c = corr_cols(HW_ONLY[pts], combined)
+        return int(np.argmax(np.abs(c)))
+
+    fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
+    local_rng = np.random.default_rng(SEED + 3)
+    for label, attack_fn in [
+        ("1st-order (mask share)", lambda pts, tr: fast_first_order(pts, tr, MASK_IDX)),
+        ("1st-order (masked-result share)", lambda pts, tr: fast_first_order(pts, tr, MASKED_RESULT_IDX)),
+        ("2nd-order (combined)", fast_second_order),
+    ]:
+        rates = []
+        for n in mask_counts:
+            ok = 0
+            for _ in range(trials):
+                pts, traces = gen_masked_traces(TStateGranular8085SCA, SECRET_KEY, n, NOISE_STD, local_rng)
+                ok += int(attack_fn(pts, traces) == SECRET_KEY)
+            rates.append(ok / trials)
+        ax.plot(mask_counts, rates, marker="o", label=label)
+    ax.set(xscale="log", xlabel="Number of traces", ylabel="Success rate",
+           title=f"Boolean masking: 1st-order vs 2nd-order attack (ADD, σ={NOISE_STD})")
+    ax.legend()
+    finish(fig, "10_masking_order_comparison.png")
 # --------------------------------------------------------------------------- #
 def main() -> None:
     apply_style()
@@ -424,3 +469,4 @@ def main() -> None:
     plot_recovered_vs_secret(tables)
     plot_shuffle_success_rate(tables)      
     plot_shuffle_naive_vs_aware(tables)    
+    plot_masking_success_rate(tables)
