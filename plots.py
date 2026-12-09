@@ -456,6 +456,31 @@ def plot_masking_success_rate(tables: Tables) -> None:
            title=f"Boolean masking: 1st-order vs 2nd-order attack (ADD, σ={NOISE_STD})")
     ax.legend()
     finish(fig, "10_masking_order_comparison.png")
+
+def rank_curve(model, mu, sd, make_set, key, n_traces=100):
+    """Rank of the true key after 1..n_traces attack traces (MLP/CNN)."""
+    Xa, pa, _ = make_set(n_traces, key=key)
+    logP = np.log(model.predict((Xa - mu) / sd, verbose=0) + 1e-30)
+    idx = pa[:, None] ^ np.arange(256)[None, :]
+    L = np.take_along_axis(logP, idx, axis=1)
+    cum = np.cumsum(L, axis=0)
+    return (cum > cum[:, [key]]).sum(axis=1)
+
+def plot_key_rank(curves, labels, n_traces, path=None, title=None):
+    """curves: list of 2-D arrays (n_keys, n_traces), one per attack."""
+    plt.figure(figsize=(5, 3.2))
+    for c, lab in zip(curves, labels):
+        plt.plot(range(1, n_traces + 1), np.mean(c, axis=0), label=lab)
+    plt.xlabel("Number of attack traces")
+    plt.ylabel("Average rank of true key")
+    if title:
+        plt.title(title)
+    plt.grid(alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    if path:
+        plt.savefig(path)
+    plt.show()    
 # --------------------------------------------------------------------------- #
 def main() -> None:
     apply_style()
