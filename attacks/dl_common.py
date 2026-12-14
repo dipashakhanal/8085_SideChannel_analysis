@@ -53,3 +53,22 @@ def cpa_rank_curve(plaintexts, traces, key, poi=POI, op=OP):
         s = np.where(den > 0, (h * y[:, None]).sum(0) / np.where(den > 0, den, 1), -np.inf)
         ranks[n - 1] = (s > s[key]).sum()
     return ranks
+
+def cpa_rank_curve_blind(plaintexts, traces, key, op=OP):
+    """CPA that scans every sample instead of using a known target sample."""
+    _, func, alpha, beta, _ = c.ALU_OPS[op]
+    N = len(plaintexts)
+    H = np.array([[alpha * c.hamming_weight(func(int(p), k) & 0xFF)
+                   + beta * c.hamming_distance(int(p), func(int(p), k) & 0xFF)
+                   for k in range(256)] for p in plaintexts], float)      # (N, 256)
+    X = traces.astype(float)                                              # (N, samples)
+    ranks = np.full(N, np.nan)
+    for n in range(2, N + 1):
+        h = H[:n] - H[:n].mean(0)
+        x = X[:n] - X[:n].mean(0)
+        num = h.T @ x                                                     # (256, samples)
+        den = np.sqrt((h**2).sum(0))[:, None] * np.sqrt((x**2).sum(0))[None, :]
+        r = np.where(den > 0, num / np.where(den > 0, den, 1), -np.inf)
+        s = r.max(axis=1)                                                 # best sample per key guess
+        ranks[n - 1] = (s > s[key]).sum()
+    return ranks
