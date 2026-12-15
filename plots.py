@@ -6,9 +6,13 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Patch
-from countermeasures.countersteps import gen_shuffled_traces, run_cpa_attack_naive_slot, run_cpa_attack_best_of_slots, slot_index, MASK_IDX, MASKED_RESULT_IDX
-
-
+from countermeasures.countersteps import (
+    MASK_IDX,
+    MASKED_RESULT_IDX,
+    gen_masked_traces,
+    gen_shuffled_traces,
+    slot_index,
+)
 from simulator.cpu_8085 import (
     ALU_OPS,
     TStateGranular8085SCA,
@@ -20,7 +24,7 @@ from simulator.cpu_8085 import (
 SECRET_KEY = 0x5C
 TARGET_IDX = 16            # T3 of the ALU instruction
 NUM_SAMPLES = 18           # 7 (MVI B) + 7 (MVI A) + 4 (ALU instruction)
-NOISE_STD = 3.0            # Gaussian noise 
+NOISE_STD = 3.0            # Gaussian noise
 SEED = 42
 
 TRACE_COUNTS = [3, 5, 8, 12, 20, 35, 50, 100, 200]
@@ -37,7 +41,7 @@ CONTROLS = ["inr_a", "dcr_a", "cma", "rlc"]          # key-independent instructi
 # operand reproduces their leakage exactly: they are "constant-operand" controls, not null controls.
 CONST_OPERAND = {"inr_a": 0x01, "dcr_a": 0xFF}
 COLORS = dict(zip(OPS, plt.cm.tab10.colors))
-PHASES = [                                           
+PHASES = [
     (-0.5, 6.5, "MVI B", "tab:blue"),
     (6.5, 13.5, "MVI A", "tab:green"),
     (13.5, 17.5, "ALU instruction", "tab:red"),
@@ -102,7 +106,6 @@ def attack(tables: Tables, op: str, n: int, noise: float) -> np.ndarray:
     return corr_cols(tables.hyp[op][pts], traces[:, TARGET_IDX])
 
 
-
 def apply_style() -> None:
     plt.rcParams.update({
         "font.size": 10,
@@ -158,7 +161,6 @@ def tag_point(ax, x: float, y: float, text: str, colour: str, offset=(6, 6)) -> 
     ax.scatter(x, y, color=colour, zorder=3, s=25)
     ax.annotate(text, (x, y), xytext=offset, textcoords="offset points",
                 fontsize=8, color=colour, fontweight="bold")
-
 
 
 def plot_traces(tables: Tables) -> None:
@@ -367,7 +369,6 @@ def _fast_best_of_slots(tables, pts, traces, n_shuffle):
 
 def plot_shuffle_success_rate(tables: Tables) -> None:
     """Naive fixed-slot attack: success rate vs traces, for several shuffle orders N."""
-    from countermeasures.countersteps import gen_shuffled_traces, slot_index
     fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
     local_rng = np.random.default_rng(SEED + 1)
     for N in SHUFFLE_NS:
@@ -390,7 +391,6 @@ def plot_shuffle_success_rate(tables: Tables) -> None:
 def plot_shuffle_naive_vs_aware(tables: Tables, n: int = 1000, trials: int = 100) -> None:
     """Naive fixed-slot vs alignment-aware (best-of-slots) attacker, at a fixed
     trace budget, across shuffle orders."""
-    from countermeasures.countersteps import gen_shuffled_traces, slot_index
     local_rng = np.random.default_rng(SEED + 2)
     naive_rates, aware_rates = [], []
     for N in SHUFFLE_NS:
@@ -422,7 +422,6 @@ def _hw_only_table(op='add'):
 
 def plot_masking_success_rate(tables: Tables) -> None:
     """First-order (either share alone) vs second-order (combined) attack, success rate vs traces."""
-    from countermeasures.countersteps import gen_masked_traces
     mask_counts = [200, 500, 1000, 2000, 5000, 10000, 20000, 40000]
     trials = 40
     HW_ONLY = _hw_only_table('add')   # built once, reused across every trial below
@@ -457,31 +456,6 @@ def plot_masking_success_rate(tables: Tables) -> None:
     ax.legend()
     finish(fig, "10_masking_order_comparison.png")
 
-def rank_curve(model, mu, sd, make_set, key, n_traces=100):
-    """Rank of the true key after 1..n_traces attack traces (MLP/CNN)."""
-    Xa, pa, _ = make_set(n_traces, key=key)
-    logP = np.log(model.predict((Xa - mu) / sd, verbose=0) + 1e-30)
-    idx = pa[:, None] ^ np.arange(256)[None, :]
-    L = np.take_along_axis(logP, idx, axis=1)
-    cum = np.cumsum(L, axis=0)
-    return (cum > cum[:, [key]]).sum(axis=1)
-
-def plot_key_rank(curves, labels, n_traces, path=None, title=None):
-    """curves: list of 2-D arrays (n_keys, n_traces), one per attack."""
-    plt.figure(figsize=(5, 3.2))
-    for c, lab in zip(curves, labels):
-        plt.plot(range(1, n_traces + 1), np.mean(c, axis=0), label=lab)
-    plt.xlabel("Number of attack traces")
-    plt.ylabel("Average rank of true key")
-    if title:
-        plt.title(title)
-    plt.grid(alpha=0.3)
-    plt.legend()
-    plt.tight_layout()
-    if path:
-        plt.savefig(path)
-    plt.show()    
-# --------------------------------------------------------------------------- #
 def main() -> None:
     apply_style()
     tables = build_tables()
@@ -492,6 +466,10 @@ def main() -> None:
     plot_key_rank(tables)
     plot_negative_control(tables)
     plot_recovered_vs_secret(tables)
-    plot_shuffle_success_rate(tables)      
-    plot_shuffle_naive_vs_aware(tables)    
+    plot_shuffle_success_rate(tables)
+    plot_shuffle_naive_vs_aware(tables)
     plot_masking_success_rate(tables)
+
+
+if __name__ == "__main__":
+    main()
