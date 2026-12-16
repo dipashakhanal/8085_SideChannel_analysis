@@ -271,4 +271,115 @@ The networks' advantage has three costs that CPA does not pay: 5,000–50,000 pr
 [5] E. Cagli, C. Dumas, E. Prouff. *Convolutional Neural Networks with Data Augmentation Against Jitter-Based Countermeasures.* CHES 2017.
 [6] R. Benadjila, E. Prouff, R. Strullu, E. Cagli, C. Dumas. *Deep Learning for Side-Channel Analysis and Introduction to ASCAD Database.* J. Cryptographic Engineering, 2020.
 
-**[CHECK]** Verify each reference against the publisher's page before submission.
+
+
+Plot 1: ge_sr_scenarios.png (guessing entropy and success rate)
+
+Layout: 2 rows × 4 columns, one column per scenario.
+
+Top row, guessing entropy (GE): the true key's rank averaged over the 50 keys. 0 means every key was recovered, and about 128 is random guessing. The y-axis is logarithmic above 1 and linear below 1, so you can still see the last step down to 0.
+Bottom row, success rate (SR): the fraction of the 50 keys at rank 0.
+x-axis: number of attack traces, from 1 to 5,000, on a log scale.
+Lines: blue = CPA at the known sample, orange = blind CPA, green = MLP, red = CNN. Each legend entry also shows that method's N90.
+
+How to read it: a curve further left is a more efficient attack. A GE curve that flattens above 0 means the attack has stopped improving.
+
+Column by column:
+
+Unprotected. CPA, MLP and CNN overlap almost exactly and reach SR ≈ 1 by 20 traces. Blind CPA is the slowest: it checks 18 samples per key guess, so a wrong guess has 18 chances to look good by luck. That is why its SR stalls around 60–75 % between 15 and 100 traces before reaching 90 % at 150.
+Jitter. This column shows the biggest gap.
+CNN (red) and MLP (green) fall to 0 by 50 and 100 traces.
+Blue CPA only works on the ~1 in 9 traces that weren't shifted, so it needs about 5,000.
+Orange blind CPA flattens at GE ≈ 31 with SR = 0. It has locked onto a wrong key: 0x00, because HW(pt ⊕ 0x00) = HW(pt) is exactly what the plaintext load leaks.
+Masking. The order reverses.
+Both CPA curves (second-order here) drop steeply and reach SR 90 % at 500 traces. The blind version starts later because it has to pick the right pair out of 153, but it catches up.
+The networks' GE drops at first, then flattens: CNN at about 2.5, MLP at about 10. Their SR never passes about 30 %. The flattening means their errors are systematic; more traces won't fix them.
+Jitter + masking. Nothing reaches 90 %.
+The red CNN improves steadily from the start, to GE 5.8 at 5,000 traces.
+Blue CPA does nothing until about 300 traces, then improves quickly. At 5,000 traces it has a slightly higher SR than the CNN (30 % vs 20 %) but a worse GE (7.6 vs 5.8). Call it a tie that is still changing.
+MLP and blind CPA stay at chance.
+
+Watch out: SR counts keys at rank 0 at that exact number of traces. N90 is the first checkpoint where SR ≥ 90 %. Checkpoints are coarse (…300, 500, 700…), so read "N90 = 500" as "between 300 and 500".
+
+One-line message: deep learning wins under jitter, loses under masking, and ties without countermeasures.
+
+Plot 2: profiling_budget.png (the hidden cost)
+
+Layout: one panel per scenario.
+
+x-axis: profiling traces used to train the network (1k–50k, log scale).
+y-axis: N90, the attack traces needed for 90 % success (log scale).
+Lines: green MLP and red CNN, one point per training size.
+Hollow circles on the grey line at 10⁴: 90 % was never reached within 5,000 traces.
+Horizontal lines: CPA (blue dashed) and blind CPA (orange dotted). They are flat because CPA trains on nothing, so it costs the same at every budget.
+
+How to read it: where a network's curve drops below the CPA line is the profiling budget at which the network starts beating CPA.
+
+Panel by panel:
+
+Unprotected. Both networks fail or are unreliable below 5k traces. From 5k on they sit near CPA's line (15–20). They beat blind CPA (150) once they have at least 5k traces, but never beat known-position CPA.
+The CNN's 1k → 2k step goes up (700, then not reached). That is training noise from a single run, not a real effect.
+Jitter. The CNN drops below CPA's line (5,000) from 5k profiling traces; the MLP only from 10k. The CNN stays ahead at every budget (50 vs 70 at 50k). Blind CPA has no line because it never succeeds.
+Masking. Every point is hollow: neither network reaches 90 % at any budget. The two CPA lines lie on top of each other at 500, which is why you see only one.
+Jitter + masking. Everything is hollow, and there are no CPA lines because no attack succeeds.
+
+Watch out: the hollow markers hide real progress. Under masking, the CNN's GE goes from about 105 at 10k to 0.6 at 20k. It is learning, just not enough for 90 %. That is why the draft's Table 2 shows GE in brackets. Each point is also a single training run, so repeat it with 3–5 random seeds before trusting small differences.
+
+One-line message: every countermeasure raises the profiling bill (about 5k, then 5–10k, then over 20k, then 50k traces), while CPA's bill stays at zero.
+
+Plot 3: portability.png (train on one setting, attack another)
+
+Layout: two 4×4 heatmaps (MLP, CNN) and one CPA column. All use unprotected traces.
+
+Rows: the setting the network was trained on. Columns: the setting it attacks.
+Settings: device A at σ = 0.5, 1 and 2, and device B at σ = 1. Device B leaks only 0.8·HW(r) at T3 and adds a +1.0 offset to every sample.
+Cell value: N90. The colour is on a log scale: green is good, purple is bad.
+CPA column: CPA has no training step, so it simply attacks each setting.
+
+How to read it: the diagonal (trained and attacked on the same setting) is the best case. Anything off the diagonal is the penalty for a mismatch.
+
+What it shows:
+
+Noise mismatch (top-left 3×3 block): mild. Moving across one row means attacking noisier or cleaner traces than the model saw. Training on clean traces (σ = 0.5) and attacking noisy ones (σ = 2) costs about 2–3× (MLP 150 vs 70 matched). Training on noisy traces (σ = 2) costs little on clean ones (30 vs 10–20), so it is the more robust choice.
+Device mismatch (B column and B row): severe.
+A → B: networks trained on device A need 1,500 to more than 5,000 traces on B. A network trained on B itself needs 30.
+B → A: networks trained on B need 500–700 on every A setting, whatever its noise level. The failure comes from the device difference, not the noise.
+CPA column: unaffected. Correlation ignores offset and gain. CPA on B (50) is only slower than on A (15) because B's leak is physically weaker.
+
+Watch out: each network reuses the mean and standard deviation it learned on its own training set. Recomputing them on the target device's attack traces, which needs no key, would probably remove much of the device penalty. That's listed as future work in the draft. This test also covers only unprotected traces.
+
+One-line message: a trained model belongs to its device. Different noise costs 2–3×, a different chip costs up to 100×, and CPA moves between chips for free.
+
+Plot 4: saliency_vs_cpa.png (where each attack looks)
+
+Layout: 4 rows (scenarios) × 3 columns.
+
+Column 1, CPA: |correlation| between each sample and the correct-key prediction. For the masked rows it is the best |ρ| over all pairs that include that sample.
+Columns 2–3, MLP and CNN saliency: the average |∂loss/∂input| per sample, a measure of how much each sample changes the network's prediction.
+Markings: the pink band is the XRA instruction (14–17) and the dashed line is T3 (16).
+
+How to read it: compare the shapes, not the heights.
+
+The network columns are scaled so their tallest bar is 1, so you can't compare heights between rows.
+The CPA column keeps its real values, so its y-axis changes from row to row (0.9 in the top row, 0.1 under jitter).
+
+Row by row:
+
+Unprotected. All three peak at sample 16, the real leak, and CPA and the CNN also use the write-back sample 17.
+Both networks also light up at sample 12, the key load, which CPA ignores. Sample 16 leaks HW(r) + HW(key). During training the key changes from trace to trace, so the networks read HW(key) from sample 12 and subtract it. CPA attacks one fixed key, where HW(key) is a constant and drops out.
+CPA's small bump at samples 4–6 is the plaintext load: HW(pt) is weakly related to HW(pt ⊕ key).
+Jitter. CPA's correlation is low everywhere (at most 0.11) and smeared over 12–17, where the shifted peak can land. Both networks spread their attention over the same window, which is how they handle the shift. The CNN's spread is the smoothest.
+Masking. CPA finds only samples 16 and 17, the two shares; the flat floor of about 0.03 elsewhere is the bias that comes from taking the best of 17 pairs.
+The CNN also focuses on 16 and 17, so it did find the shares.
+The MLP uses 16 and 17 but also 5 (plaintext load) and 12 (key load). Those samples only tell it something about r in the training data, where the key varies. That may explain why the MLP gets stuck ([CHECK] in the draft: retrain without samples 0–13).
+Jitter + masking. CPA's column is flat noise; the peaks near samples 1–4 are just the best-of-17-pairs bias. The MLP is flat everywhere, which means it learned nothing (GE ≈ 109). The CNN still concentrates on 12–16, the window where the shifted shares appear, which fits it being the attack that gets furthest.
+
+Watch out: gradient saliency is a rough local measure, not a proof of what the network uses. The gradients are also measured on the scaled inputs, and the MLP scales each sample separately, so treat its bars as a ranking rather than exact proportions.
+
+One-line message: when a network works, it looks where CPA finds the leak, plus a correction CPA never needs. A flat saliency map is a quick sign that a network learned nothing.
+
+How the four plots fit together in the talk
+Plot 1: who wins in each scenario.
+Plot 2: what the winning networks paid in profiling traces.
+Plot 3: whether a trained network still works on another chip.
+Plot 4: why the networks win or fail, and how they compare with CPA's view of the leakage.
