@@ -13,6 +13,8 @@ Usage, from the repository root:
     python CNN/experiments.py            # full run (about 30-40 min on a CPU)
     python CNN/experiments.py --quick    # smoke test (about 1 min)
     python CNN/experiments.py --plot     # redraw figures from results.json
+    python CNN/experiments.py --seeds 5  # repeat the profiling-budget sweep with
+                                         # seeds 1..4 (seed 0 = main run) for error bars
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ import attacks.dl_common as dl  # noqa: E402
 
 FIG_DIR = ROOT / "plots"
 RES_FILE = ROOT / "CNN" / "results" / "results.json"
+SEED_FILE = ROOT / "CNN" / "results" / "budget_seeds.json"
 
 SIGMA = 1.0
 N_KEYS = 50
@@ -246,6 +249,40 @@ def run_portability(res):
 
 
 # ------------------------------------------------------------------ figures
+def run_seed_repeats(res, n_seeds):
+    """Repeat the profiling-budget sweep with new seeds for both the network
+    initialisation and the profiling set. Seed 0 is copied from the main run;
+    the attack sets (50 keys) are the same for every seed. Saved after every
+    model, and a rerun skips what is already there."""
+    out = json.loads(SEED_FILE.read_text()) if SEED_FILE.exists() else {}
+    for si, scn in enumerate(dl.SCENARIOS):
+        S = out.setdefault(scn, {"MLP": {}, "CNN": {}})
+        for kind in ("MLP", "CNN"):
+            for n in PROF_SIZES:
+                b = res["scenarios"][scn]["budget"][kind][str(n)]
+                S[kind].setdefault(str(n), {"0": {"n90": b["n90"], "ge_at_max": b["ge_at_max"]}})
+    sets_cache = {}
+    for seed in range(1, n_seeds):
+        for si, scn in enumerate(dl.SCENARIOS):
+            gp = np.random.default_rng(1000 + si + 100 * seed)
+            Xp, pp, kp = dl.make_traces(max(PROF_SIZES), sigma=SIGMA, gen=gp, **dl.SCENARIOS[scn])
+            yp = pp ^ kp
+            for kind in ("MLP", "CNN"):
+                for n in PROF_SIZES:
+                    cell = out[scn][kind][str(n)]
+                    if str(seed) in cell:
+                        continue
+                    if scn not in sets_cache:
+                        sets_cache[scn] = attack_sets(scn)
+                    prof = Profiled(kind, Xp[:n], yp[:n], seed=seed)
+                    s = summarise(dl_curves(prof, sets_cache[scn]))
+                    cell[str(seed)] = {"n90": s["n90"], "ge_at_max": s["ge"][-1]}
+                    print(f"seed {seed} {scn:16s} {kind} {n:6d}: N90={s['n90']}  "
+                          f"GE={s['ge'][-1]:.2f}  ({prof.train_time:.0f}s)", flush=True)
+                    SEED_FILE.write_text(json.dumps(out, indent=1))
+    return out
+
+
 def fmt_n90(v):
     return f">{N_ATTACK}" if v is None else str(v)
 
@@ -278,28 +315,55 @@ def plot_all(res):
     fig.savefig(FIG_DIR / "ge_sr_scenarios.png", dpi=300)
     plt.close(fig)
 
-    # 2. profiling budget
-    fig, axes = plt.subplots(1, len(scns), figsize=(4 * len(scns), 3.6), sharey=True,
-                             layout="constrained")
+    # 2. profiling budget (median and min-max over seeds when budget_seeds.json exists)
+    seeds = json.loads(SEED_FILE.read_text()) if SEED_FILE.exists() else None
+    fig, axes = plt.subplots(2, len(scns), figsize=(4 * len(scns), 6.4), sharey="row",
+                             sharex=True, layout="constrained")
     top = res["n_attack"] * 2
-    for ax, scn in zip(axes, scns):
-        S = res["scenarios"][scn]
-        for kind in ("MLP", "CNN"):
+    n_runs = 1
+    for j, scn in enumerate(scns):
+        S, ax, axg = res["scenarios"][scn], axes[0, j], axes[1, j]
+        for k, kind in enumerate(("MLP", "CNN")):
             sizes = [int(n) for n in S["budget"][kind]]
-            n90 = [S["budget"][kind][str(n)]["n90"] for n in sizes]
-            y = [v if v is not None else top for v in n90]
-            ax.plot(sizes, y, color=COLORS[kind], marker="o", label=kind)
-            miss = [(s, top) for s, v in zip(sizes, n90) if v is None]
+            if seeds:
+                runs = [list(seeds[scn][kind][str(n)].values()) for n in sizes]
+            else:
+                runs = [[S["budget"][kind][str(n)]] for n in sizes]
+            n_runs = max(n_runs, max(len(r) for r in runs))
+            x = np.array(sizes) * (0.93 if k == 0 else 1.07)       # dodge the two networks
+            n90 = [np.array([r["n90"] if r["n90"] is not None else top for r in rr], float) for rr in runs]
+            ge = [np.array([r["ge_at_max"] for r in rr], float) for rr in runs]
+            for a, vals in ((ax, n90), (axg, ge)):
+                med = np.array([np.median(v) for v in vals])
+                lo = med - np.array([v.min() for v in vals])
+                hi = np.array([v.max() for v in vals]) - med
+                a.errorbar(x, med, yerr=[lo, hi], color=COLORS[kind], marker="o", ms=5,
+                           capsize=3, lw=1.5, label=kind)
+            # hollow = the median run did not reach 90 %
+            miss = [(xx, top) for xx, v in zip(x, n90) if np.median(v) >= top]
             if miss:
                 ax.scatter(*zip(*miss), facecolors="white", edgecolors=COLORS[kind], s=50, zorder=3)
+            if seeds:   # how many runs reached 90 %
+                for xx, v in zip(x, n90):
+                    r = int((v < top).sum())
+                    if 0 < r < len(v):
+                        ax.annotate(f"{r}/{len(v)}", (xx, top), textcoords="offset points",
+                                    xytext=(0, 7 + 9 * k), ha="center", fontsize=6.5,
+                                    color=COLORS[kind])
         for m, ls in [("CPA", "--"), ("CPA (blind)", ":")]:
             v = S["curves"][m]["n90"]
             if v is not None:
                 ax.axhline(v, color=COLORS[m], ls=ls, label=f"{m} (no profiling)")
+            axg.axhline(S["curves"][m]["ge"][-1], color=COLORS[m], ls=ls)
         ax.axhline(top, color="gray", lw=0.6)
-        ax.set(xscale="log", yscale="log", title=scn, xlabel="Profiling traces")
-        ax.legend(fontsize=7)
-    axes[0].set_ylabel(f"Attack traces for 90 % success\n(hollow = not reached in {res['n_attack']})")
+        ax.set(xscale="log", yscale="log", title=scn)
+        axg.set(yscale="symlog", xlabel="Profiling traces")
+        axg.set_ylim(0, 160)
+        ax.legend(fontsize=7, loc="best")
+    axes[0, 0].set_ylabel(f"Attack traces for 90 % success\n(top line = not reached in {res['n_attack']})")
+    axes[1, 0].set_ylabel(f"Guessing entropy at {res['n_attack']} traces")
+    note = f"median and min-max over {n_runs} training seeds" if n_runs > 1 else "single training run"
+    fig.suptitle(f"Profiling budget ({note}; k/n = runs that reached 90 %)")
     fig.savefig(FIG_DIR / "profiling_budget.png", dpi=300)
     plt.close(fig)
 
@@ -359,6 +423,25 @@ def plot_all(res):
     fig.suptitle("Where each attack looks (shaded = XRA instruction, dashed = T3)")
     fig.savefig(FIG_DIR / "saliency_vs_cpa.png", dpi=300)
     plt.close(fig)
+
+    # 5. one-glance summary: N90 per scenario and method
+    fig, ax = plt.subplots(figsize=(7.5, 4.2), layout="constrained")
+    M = np.array([[res["scenarios"][s]["curves"][m]["n90"] or top for m in METHODS] for s in scns], float)
+    ax.imshow(np.log10(M), cmap="RdYlGn_r", vmin=1, vmax=np.log10(top), aspect="auto")
+    for i, s in enumerate(scns):
+        for j, m in enumerate(METHODS):
+            c = res["scenarios"][s]["curves"][m]
+            txt = (f"{c['n90']:,}" if c["n90"] is not None
+                   else f"not reached\nGE {c['ge'][-1]:.1f}")
+            ax.text(j, i, txt, ha="center", va="center", fontsize=10,
+                    fontweight="bold" if c["n90"] is not None else "normal")
+    ax.set_xticks(range(len(METHODS)), [f"{m}\n({'no profiling' if 'CPA' in m else '50k profiling'})"
+                                         for m in METHODS])
+    ax.set_yticks(range(len(scns)), scns)
+    ax.grid(False)
+    ax.set_title(f"Attack traces for 90 % success (lower is better; budget {res['n_attack']:,})")
+    fig.savefig(FIG_DIR / "summary_n90.png", dpi=300)
+    plt.close(fig)
     print(f"figures written to {FIG_DIR}")
 
 
@@ -379,15 +462,28 @@ def save(res):
 
 
 def main():
-    global N_KEYS, N_ATTACK, CHECKPOINTS, PROF_SIZES, EPOCHS, SAL_TRACES
+    global N_KEYS, N_ATTACK, CHECKPOINTS, PROF_SIZES, EPOCHS, SAL_TRACES, SEED_FILE
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="small smoke test")
     ap.add_argument("--plot", action="store_true", help="only redraw figures from results.json")
+    ap.add_argument("--seeds", type=int, default=0, help="repeat the budget sweep with this many seeds")
     args = ap.parse_args()
     if args.plot:
         res = json.loads(RES_FILE.read_text())
         plot_all(res)
         print_tables(res)
+        return
+    if args.seeds:
+        res = json.loads(RES_FILE.read_text())
+        if args.quick:                       # smoke test of the seed loop
+            SEED_FILE = SEED_FILE.with_name("budget_seeds_quick.json")
+            N_KEYS, N_ATTACK, EPOCHS, PROF_SIZES = 2, 300, 2, [1000, 2000]
+            CHECKPOINTS = [c for c in CHECKPOINTS if c <= N_ATTACK]
+        t = time.perf_counter()
+        run_seed_repeats(res, args.seeds)
+        print(f"seed repeats done in {time.perf_counter() - t:.0f}s")
+        if not args.quick:
+            plot_all(res)
         return
     if args.quick:
         N_KEYS, N_ATTACK, EPOCHS, SAL_TRACES = 4, 300, 5, 200

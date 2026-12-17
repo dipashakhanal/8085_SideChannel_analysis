@@ -2,7 +2,7 @@
 
 ## Abstract
 
-Profiled deep-learning attacks are often reported to outperform Correlation Power Analysis (CPA), but on real hardware it is hard to tell why. I compare CPA with a profiled MLP and CNN on a T-state granular simulator of the Intel 8085, where the leakage is known exactly, under four scenarios: unprotected, jitter (random shifts of up to ±4 samples), first-order Boolean masking, and both combined. Besides guessing entropy and success rate over 50 keys, I measure the profiling traces the networks need, compute cost, portability to another noise level or device, and gradient saliency. Without countermeasures, all attacks reach 90 % success in 15–20 traces. Jitter separates them: CPA at the nominal sample needs 5,000 traces, CPA searching all samples converges to a wrong key, while the MLP and CNN need 70 and 50 traces, after 10,000 and 5,000 profiling traces respectively. Masking reverses the picture: second-order CPA needs 500 traces and no profiling, while the networks, with 50,000 profiling traces, stall at a guessing entropy of 2.5–11. With jitter and masking combined no attack reaches 90 % within 5,000 traces; the CNN gets furthest (GE 5.8). Trained networks transfer reasonably across noise levels (2–3× more traces) but fail on a second device with a different gain and offset, where CPA is unaffected. Deep learning replaces knowledge of *where* the leakage is, but not of *how* the masking combines shares, and it ties the attack to the profiled device.
+Profiled deep-learning attacks are often reported to outperform Correlation Power Analysis (CPA), but on real hardware it is hard to tell why. I compare CPA with a profiled MLP and CNN on a T-state granular simulator of the Intel 8085, where the leakage is known exactly, under four scenarios: unprotected, jitter (random shifts of up to ±4 samples), first-order Boolean masking, and both combined. Besides guessing entropy and success rate over 50 keys, I measure the profiling traces the networks need, compute cost, portability to another noise level or device, and gradient saliency. Without countermeasures, all attacks reach 90 % success in 15–20 traces. Jitter separates them: CPA at the nominal sample needs 5,000 traces, CPA searching all samples converges to a wrong key, while the MLP and CNN need 70 and 50 traces; across five training seeds the CNN beats CPA from 5,000 profiling traces in every run, the MLP from 10,000–20,000. Masking reverses the picture: second-order CPA needs 500 traces and no profiling, while the networks, with 50,000 profiling traces, stall at a guessing entropy of 2.5–11. With jitter and masking combined no attack reaches 90 % within 5,000 traces; the CNN gets furthest (GE 5.8). Trained networks transfer reasonably across noise levels (2–3× more traces) but fail on a second device with a different gain and offset, where CPA is unaffected. Deep learning replaces knowledge of *where* the leakage is, but not of *how* the masking combines shares, and it ties the attack to the profiled device.
 
 ---
 
@@ -124,7 +124,7 @@ The CNN's global max pooling makes it insensitive to where a feature occurs; the
 - **Second-order CPA breaks it in 500 traces.** On the known pair (16, 17), GE is 7.6 at 100 traces and 0.6 at 300, and SR reaches 90 % at 500. Blind second-order CPA over all 153 pairs starts slower (GE 77 at 100 traces, 12.5 at 200) but also reaches 90 % at 500: once enough traces are in, the real pair stands out clearly from the other 152.
 - **The networks stall.** With 50,000 profiling traces, the CNN's GE falls to ≈ 2.7 by 500 traces and then stays there (2.5 at 5,000, SR 28 %). The MLP levels off at GE ≈ 10–11 (SR 24 %). More attack traces do not help.
 
-**Why the networks level off.** For a model that has learned the true leakage distribution, evidence keeps accumulating and the rank falls to 0. A GE that stops falling means the model's error is *systematic*: on average, some wrong keys get more log-likelihood than the true key. Here the model has only partly learned the second-order relation between the two shares. The validation loss barely drops below chance (≈ 5.50 vs ln 256 = 5.55), and early stopping ends training after 20–22 epochs. A related signal is that the CNN trained on 20k traces ended better (GE 0.6) than the one trained on 50k (GE 2.5), which points to training noise rather than a lack of data. **[CHECK]** Retrain the 50k models with more patience (e.g. 50 epochs) and several seeds to test whether the floor is a training artefact.
+**Why the networks level off.** For a model that has learned the true leakage distribution, evidence keeps accumulating and the rank falls to 0. A GE that stops falling means the model's error is *systematic*: on average, some wrong keys get more log-likelihood than the true key. Here the model has only partly learned the second-order relation between the two shares. The validation loss barely drops below chance (≈ 5.50 vs ln 256 = 5.55), and early stopping ends training after 20–22 epochs. A related signal is that the CNN trained on 20k traces ended better (GE 0.6) than the one trained on 50k (GE 2.5), and this holds in all 5 training seeds (§4.5), so it points to how the large model is trained rather than to a lack of data. **[CHECK]** Retrain the 50k models with more patience (e.g. 50 epochs) to test whether the floor is a training artefact.
 
 > **Takeaway:** Masking flips the result: when the attacker knows the masking scheme, second-order CPA needs 500 traces and no profiling, while the networks, given 50,000 profiling traces, do not converge. Learning a second-order combination is much harder than learning a shift.
 
@@ -141,27 +141,28 @@ The CNN's global max pooling makes it insensitive to where a feature occurs; the
 
 ### 4.5 Profiling budget: the hidden cost
 
-*`plots/profiling_budget.png`.* N90 against the number of profiling traces. CPA appears as a horizontal line, because it needs none.
+*`plots/profiling_budget.png`.* Top row: N90 against the number of profiling traces; bottom row: GE at 5,000 attack traces. Each point is the median of **5 training runs** (seeds 0–4: new network initialisation *and* new profiling set; same 50 attack keys), with min–max bars; "k/5" marks budgets where only some runs reached 90 %. CPA appears as a horizontal line, because it needs none. Raw numbers: `CNN/results/budget_seeds.json`.
 
-**Table 2 – N90 vs profiling traces** ("–" = 90 % not reached within 5,000 attack traces; where useful, GE at 5,000 traces in brackets).
+**Table 2 – N90 vs profiling traces, median over 5 seeds [min–max]** ("–" = 90 % not reached within 5,000 attack traces in most runs; k/5 = runs that reached it; GE at 5,000 attack traces, median, in brackets where useful).
 
 | Scenario | Model | 1k | 2k | 5k | 10k | 20k | 50k | CPA |
 |----------|-------|----|----|----|-----|-----|-----|-----|
-| Unprotected | MLP | – | – | 50 | 20 | 20 | 20 | 15 |
-| Unprotected | CNN | 700 | – | 20 | 20 | 20 | 15 | 15 |
-| Jitter | MLP | – | – | – | 1,500 | 150 | 70 | 5,000 |
-| Jitter | CNN | – | – | 150 | 100 | 70 | 50 | 5,000 |
-| Masking | MLP | – (GE 124) | – (121) | – (115) | – (113) | – (98) | – (10.7) | 500 |
-| Masking | CNN | – (GE 135) | – (134) | – (110) | – (105) | – (0.6) | – (2.5) | 500 |
-| Jitter + masking | MLP | – (GE 128) | – (121) | – (123) | – (120) | – (117) | – (109) | – (7.6) |
-| Jitter + masking | CNN | – (GE 129) | – (129) | – (124) | – (121) | – (109) | – (5.8) | – (7.6) |
+| Unprotected | MLP | – (GE 24) | – (1/5; GE 6.5) | 50 [50–70] | 20 [20–30] | 20 [20–30] | 20 [15–20] | 15 |
+| Unprotected | CNN | – (1/5; GE 12) | – (2/5; GE 5.6) | 30 [20–30] | 20 [20–30] | 15 [15–20] | 15 [15–15] | 15 |
+| Jitter | MLP | – (GE 109) | – (105) | – (78) | 1,500 (3/5) [700–>5k] | 150 [100–150] | 50 [50–70] | 5,000 |
+| Jitter | CNN | – (GE 53) | – (26) | 200 [150–300] | 70 [70–150] | 50 [50–70] | 50 [30–50] | 5,000 |
+| Masking | MLP | – (GE 128) | – (130) | – (123) | – (118) | – (113) | – (11.5 [10.7–13.1]) | 500 |
+| Masking | CNN | – (GE 135) | – (134) | – (118) | – (106) | – (1/5; 0.3 [0.1–0.6]) | – (3.5 [1.6–3.7]) | 500 |
+| Jitter + masking | MLP | – (GE 128) | – (124) | – (126) | – (125) | – (118) | – (114) | – (7.6) |
+| Jitter + masking | CNN | – (GE 129) | – (131) | – (126) | – (129) | – (114) | – (8.0 [1.6–12.7]) | – (7.6) |
 
-- Below about 5,000 profiling traces the networks are unreliable even without countermeasures. With 1–2k traces, GE at 5,000 attack traces is still 1–9, where CPA reaches rank 0 in 15 traces with no profiling at all.
-- Under jitter, the CNN needs half as many profiling traces as the MLP to start working (5k vs 10k) and stays ahead at every budget. Its built-in shift invariance replaces training data.
-- Under masking, neither network reaches 90 % at any budget. Both are near chance up to 10k profiling traces; the CNN begins to work only from 20k (GE at 5,000 attack traces shown in brackets). Under jitter + masking, the CNN learns something only at 50k (GE 109 at 20k vs 5.8 at 50k), and the MLP never does.
-- **[CHECK]** The results at 1k and 2k are not monotonic (the CNN works at 1k but not at 2k). Each point is a single training run, and early stopping on a small validation set is noisy. Repeat with 3–5 seeds and report the mean.
+- **The seeds confirm the thresholds.** From 5k profiling traces on, every run of every network succeeds without countermeasures, and the spread is small (N90 within one checkpoint). Below 5k, results are a lottery: the CNN's N90 = 700 at 1k in the main run was one lucky run out of five.
+- **Jitter.** The CNN beats CPA (5,000) at 5k profiling traces in **all 5 runs** (N90 150–300). The MLP needs 10k to beat CPA in 3 of 5 runs and 20k in all of them. The CNN's shift invariance cuts the data it needs to a half or a quarter of the MLP's, and it stays ahead at every budget.
+- **Masking.** No network reaches 90 % at any budget in any run except one CNN run at 20k (N90 = 5,000). Both are near chance up to 10k. The CNN starts to work at 20k in all 5 runs (GE 0.1–0.6), the MLP only at 50k (GE 10.7–13.1).
+- **A consistent anomaly.** In all 5 runs the masked CNN at 20k (GE 0.1–0.6) beats the masked CNN at 50k (GE 1.6–3.7). So the 50k plateau is *not* a single unlucky run. Early stopping ends both after about 20 epochs; a plausible cause is that the larger set needs more epochs or a lower learning rate before the share combination emerges. **[CHECK]** Retrain the 50k masked models with more patience (e.g. 50) to test this.
+- **Jitter + masking.** The CNN learns something only at 50k, with a large spread (GE 1.6–12.7, median 8.0, against 7.6 for CPA): a tie. The MLP never does (GE ≥ 109 in every run).
 
-> **Takeaway:** Every countermeasure raises the profiling bill: about 5k traces unprotected, 5–10k under jitter, at least 20k under masking and 50k under both. CPA needs none.
+> **Takeaway:** Every countermeasure raises the profiling bill: about 5k traces unprotected; under jitter 5k for the CNN and 10–20k for the MLP; at least 20k under masking and 50k under both. CPA needs none. These thresholds hold across 5 training seeds.
 
 ### 4.6 Compute cost
 
@@ -234,11 +235,11 @@ ADC computes A + B + carry. With carry 0 it is identical to ADD, so I test only 
 ## 5. Discussion and limitations
 
 - **CPA's assumptions decide the outcome.** When the model and position are right (unprotected), CPA matches the networks for free. Jitter breaks the position assumption and CPA loses by two orders of magnitude; blind CPA, which tries to recover the position, is misled by the plaintext load. Masking breaks the first-order model, but an attacker who knows the scheme restores it with second-order CPA, which the networks fail to match.
-- **The network floor under masking.** The GE plateaus (2.5–11) point to models that learned the share combination only partly. Longer training, several seeds, or an architecture designed for second-order leakage may remove them.
+- **The network floor under masking.** The GE plateaus (2.5–11) point to models that learned the share combination only partly. Five training seeds reproduce them (CNN GE 1.6–3.7, MLP 10.7–13.1 at 50k), so they are not one unlucky run; longer training or an architecture designed for second-order leakage may remove them.
 - **The simulation favours CPA's model.** The leakage is exactly HW-based, so the hypothesis is perfect. On real hardware it is approximate, which shifts the balance further toward profiling.
 - **Classical attacks could do better under jitter.** Alignment by cross-correlation or summing neighbouring samples before CPA are standard preprocessing steps not tested here.
 - **Profiling access is assumed.** The networks need an identical device with a controllable key; CPA does not.
-- **Single runs.** Each network result is one training run; the profiling-budget curve in particular needs several seeds.
+- **Seeds.** The profiling-budget sweep is repeated over 5 training seeds; the scenario curves (§4.1–4.4) and the portability matrix still come from one training run each.
 - **Simplified noise and masking.** Noise is Gaussian and independent per sample; masking is modelled at the leakage level, not as a masked circuit.
 
 ---
@@ -252,9 +253,9 @@ On an 8085 simulator with exactly known leakage, the answer to *when does deep l
 - **Model broken (masking):** second-order CPA needs 500 traces; the networks, with 50,000 profiling traces, stall at GE 2.5–11.
 - **Both broken:** no attack succeeds within 5,000 traces; the CNN and position-aware second-order CPA get furthest.
 
-The networks' advantage has three costs that CPA does not pay: 5,000–50,000 profiling traces on a device the attacker controls, 3–10× more compute per attack plus 12–37 s of training, and a model tied to the profiled device (50–170× more traces on a second device). In short, deep learning replaces knowledge of *where* the leakage is, but not of *how* masked shares combine, and only on the device it was trained on.
+The networks' advantage has three costs that CPA does not pay: 5,000–50,000 profiling traces on a device the attacker controls (5k for the CNN and 10–20k for the MLP just to beat CPA under jitter, stable across 5 seeds), 3–10× more compute per attack plus 12–37 s of training, and a model tied to the profiled device (50–170× more traces on a second device). In short, deep learning replaces knowledge of *where* the leakage is, but not of *how* masked shares combine, and only on the device it was trained on.
 
-**Future work:** classical alignment before CPA; several seeds per profiling budget and longer training under masking; portability with re-standardisation on the target device; profiled attack on ADC with carry 1; correlated noise; validation on a real 8085 or an FPGA.
+**Future work:** classical alignment before CPA; longer training under masking (why 20k profiling traces beat 50k); portability with re-standardisation on the target device; profiled attack on ADC with carry 1; correlated noise; validation on a real 8085 or an FPGA.
 
 ---
 
@@ -318,12 +319,12 @@ How to read it: where a network's curve drops below the CPA line is the profilin
 Panel by panel:
 
 Unprotected. Both networks fail or are unreliable below 5k traces. From 5k on they sit near CPA's line (15–20). They beat blind CPA (150) once they have at least 5k traces, but never beat known-position CPA.
-The CNN's 1k → 2k step goes up (700, then not reached). That is training noise from a single run, not a real effect.
+The CNN's 1k → 2k step in the main run (700, then not reached) was training noise: across 5 seeds, only 1 of 5 runs succeeds at 1k and 2 of 5 at 2k.
 Jitter. The CNN drops below CPA's line (5,000) from 5k profiling traces; the MLP only from 10k. The CNN stays ahead at every budget (50 vs 70 at 50k). Blind CPA has no line because it never succeeds.
 Masking. Every point is hollow: neither network reaches 90 % at any budget. The two CPA lines lie on top of each other at 500, which is why you see only one.
 Jitter + masking. Everything is hollow, and there are no CPA lines because no attack succeeds.
 
-Watch out: the hollow markers hide real progress. Under masking, the CNN's GE goes from about 105 at 10k to 0.6 at 20k. It is learning, just not enough for 90 %. That is why the draft's Table 2 shows GE in brackets. Each point is also a single training run, so repeat it with 3–5 random seeds before trusting small differences.
+Watch out: the hollow markers hide real progress. Under masking, the CNN's GE goes from about 105 at 10k to 0.6 at 20k. It is learning, just not enough for 90 %. That is why the draft's Table 2 shows GE in brackets. Each point is now the median of 5 training seeds with min–max bars, and the GE row shows this progress directly.
 
 One-line message: every countermeasure raises the profiling bill (about 5k, then 5–10k, then over 20k, then 50k traces), while CPA's bill stays at zero.
 

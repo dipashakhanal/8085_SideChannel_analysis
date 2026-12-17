@@ -18,5 +18,5 @@ A modular Python framework simulating an Intel 8085 microprocessor to compare Co
    git clone https://github.com/dipashakhanal/8085_SideChannel_analysis.git
    ```
 2. Install dependencies: `pip install numpy matplotlib tensorflow`
-3. Run `python CNN/experiments.py` from the repository root (about 20–30 min on a CPU; `--quick` for a 1-minute smoke test, `--plot` to redraw the plots from saved results).
+3. Run `python CNN/experiments.py` from the repository root (about 20–30 min on a CPU; `--quick` for a 1-minute smoke test, `--plot` to redraw the plots from saved results). Then `python CNN/experiments.py --seeds 5` repeats the profiling-budget sweep with 4 more training seeds (about 4–5 h on a CPU; results in `CNN/results/budget_seeds.json`, error bars in `plots/profiling_budget.png`).
 4. `8085_SCA_Analysis.ipynb` (repository root) has the per-instruction CPA check and the ADC carry case.
