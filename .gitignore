@@ -1,3 +1,22 @@
-.ipynb_checkpoints/
+# Python
 __pycache__/
+*.pyc
+.venv*/
+.ipynb_checkpoints/
+
+# outputs of smoke tests (python CNN/experiments.py --quick)
+CNN/results/*_quick.json
+plots/quick/
+
+# LaTeX build files
+*.aux
+*.log
+*.out
+*.synctex.gz
+
+# editors / OS
+.vscode/
+.idea/
+.github/modernize/
 .DS_Store
+Thumbs.db

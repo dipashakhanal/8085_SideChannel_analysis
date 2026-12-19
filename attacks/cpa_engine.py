@@ -1,3 +1,4 @@
+"""Single-sample CPA used for the per-instruction sanity check in the notebook."""
 import numpy as np
 from simulator.cpu_8085 import ALU_OPS, hamming_weight, hamming_distance
 

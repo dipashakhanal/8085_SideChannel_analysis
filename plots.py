@@ -1,4 +1,7 @@
-"""Generates Fig. 1 of the paper: simulated 8085 T-state traces (figures/01_tstate_traces.png)."""
+"""Simulated 8085 T-state traces for six ALU instructions (plots/tstate_traces.png).
+
+Run from the repository root:  python plots.py
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,35 +14,34 @@ from simulator.cpu_8085 import ALU_OPS, TStateGranular8085SCA
 
 SECRET_KEY = 0x5C
 TARGET_IDX = 16            # T3 of the ALU instruction
-NUM_SAMPLES = 18           # 7 (MVI B) + 7 (MVI A) + 4 (ALU instruction)
+NUM_SAMPLES = 18           # 7 (MVI A) + 7 (MVI B) + 4 (ALU instruction)
 NOISE_STD = 3.0            # Gaussian noise
 SEED = 42
 
-FIG_DIR = Path("figures")
+FIG_DIR = Path(__file__).resolve().parent / "plots"
 DPI = 300
-SHOW = True
 
 # ADC with carry 0 is identical to ADD, so it is left out here; the carry-1 case
 # is tested separately in the notebook.
 OPS = [op for op in ALU_OPS if op != "adc"]        # add, sub, xra, ana, ora, mov
 PHASES = [
-    (-0.5, 6.5, "MVI B", "tab:blue"),
-    (6.5, 13.5, "MVI A", "tab:green"),
+    (-0.5, 6.5, "MVI A", "tab:green"),
+    (6.5, 13.5, "MVI B", "tab:blue"),
     (13.5, 17.5, "ALU instruction", "tab:red"),
 ]
-PHASE_SHORT = {"MVI B": "MVI B", "MVI A": "MVI A", "ALU instruction": "ALU"}
+PHASE_SHORT = {"MVI A": "MVI A", "MVI B": "MVI B", "ALU instruction": "ALU"}
 
 rng = np.random.default_rng(SEED)
 
 
 def clean_traces(op: str) -> np.ndarray:
-    """Noiseless trace of MVI B,key / MVI A,pt / <op> for every plaintext, shape (256, 18)."""
+    """Noiseless trace of MVI A,pt / MVI B,key / <op> for every plaintext, shape (256, 18)."""
     cpu = TStateGranular8085SCA()
     rows = []
     for pt in range(256):
         cpu.reset()
-        cpu.mvi_b(SECRET_KEY)
         cpu.mvi_a(pt)
+        cpu.mvi_b(SECRET_KEY)
         cpu._alu(op)
         rows.append(cpu.get_trace())
     return np.array(rows)
@@ -60,7 +62,7 @@ def apply_style() -> None:
 
 
 def label_phases(ax, fontsize: int = 7) -> None:
-    """Write the phase names (MVI B / MVI A / ALU) at the top of the shaded regions."""
+    """Write the phase names (MVI A / MVI B / ALU) at the top of the shaded regions."""
     for lo, hi, label, colour in PHASES:
         x = lo + 1.0 if hi - lo < 6 else (lo + hi) / 2      # keep the ALU label clear of the peak
         ax.text(x, 0.97, PHASE_SHORT[label], transform=ax.get_xaxis_transform(),
@@ -73,7 +75,7 @@ def label_target(ax, fontsize: int = 7, y: float = 0.03) -> None:
             ha="left", va="bottom", fontsize=fontsize, color="red", rotation=90)
 
 
-def plot_traces() -> None:
+def plot_traces(show: bool = False) -> None:
     fig, axes = plt.subplots(2, 3, figsize=(14, 7), sharex=True, sharey=True, layout="constrained")
     for i, (ax, op) in enumerate(zip(axes.ravel(), OPS)):
         clean = clean_traces(op)
@@ -101,15 +103,15 @@ def plot_traces() -> None:
     fig.suptitle("Simulated 8085 T-state power traces")
 
     FIG_DIR.mkdir(exist_ok=True)
-    fig.savefig(FIG_DIR / "01_tstate_traces.png", dpi=DPI)
-    if SHOW:
+    fig.savefig(FIG_DIR / "tstate_traces.png", dpi=DPI)
+    if show:
         plt.show()
     plt.close(fig)
 
 
-def main() -> None:
+def main(show: bool = False) -> None:
     apply_style()
-    plot_traces()
+    plot_traces(show)
 
 
 if __name__ == "__main__":

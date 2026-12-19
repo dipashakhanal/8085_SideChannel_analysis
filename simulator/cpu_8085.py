@@ -1,26 +1,32 @@
+"""T-state granular Intel 8085 power model: every T-state appends one leakage sample."""
 import numpy as np
+
 
 def hamming_weight(byte_val):
     """Number of 1 bits in a byte."""
     return bin(byte_val & 0xFF).count('1')
 
+
 def hamming_distance(byte_a, byte_b):
     """Number of differing bits between two bytes."""
     return hamming_weight(byte_a ^ byte_b)
 
+
 # name: (opcode, function(acc, reg_b) -> new acc, alpha (HW weight), beta (HD weight), scale)
 ALU_OPS = {
     'add': (0x80, lambda a, b: (a + b) & 0xFF, 1, 1, 1.5),
-    'adc': (0x88, lambda a, b: (a + b) & 0xFF, 1, 1, 1.5),   
+    'adc': (0x88, lambda a, b: (a + b) & 0xFF, 1, 1, 1.5),
     'sub': (0x90, lambda a, b: (a - b) & 0xFF, 1, 1, 1.6),
     'xra': (0xA8, lambda a, b: a ^ b,          1, 1, 1.4),
     'ana': (0xA0, lambda a, b: a & b,          2, 1, 2.2),
     'ora': (0xB0, lambda a, b: a | b,          1, 1, 1.5),
     'mov': (0x78, lambda a, b: b,              1, 1, 1.5),
-    
 }
 
+
 class TStateGranular8085SCA:
+    """Accumulator, register B and the list of power samples emitted so far."""
+
     def __init__(self):
         self.reset()
 
@@ -58,8 +64,6 @@ class TStateGranular8085SCA:
         self.trace_log.append((alpha*hamming_weight(new) + beta*hamming_distance(old, new)) * scale)
         self.trace_log.append(hamming_weight(new) * 0.5)
 
-    
-
     def add_b(self):   self._alu('add')
     def sub_b(self):   self._alu('sub')
     def xra_b(self):   self._alu('xra')
@@ -67,7 +71,7 @@ class TStateGranular8085SCA:
     def ora_b(self):   self._alu('ora')
     def mov_a_b(self): self._alu('mov')
 
-    # Key-independent instructions 
+    # Key-independent instructions
     def _unary(self, opcode, func, scale):
         old = self.accumulator
         new = func(old) & 0xFF
@@ -83,6 +87,7 @@ class TStateGranular8085SCA:
     def rlc(self):   self._unary(0x07, lambda a: (a << 1) | (a >> 7), 1.4)
 
     def get_trace(self, noise_std=0.0):
+        """The samples so far, with optional Gaussian noise."""
         t = np.array(self.trace_log, dtype=float)
         if noise_std > 0:
             t = t + np.random.normal(0, noise_std, size=t.shape)

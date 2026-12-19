@@ -1,7 +1,7 @@
 """CPA vs MLP vs CNN under four scenarios: unprotected, jitter, masking, jitter + masking.
 
-Runs every experiment of the paper and writes the figures to plots/ and the
-numbers to CNN/results/results.json:
+Runs every experiment and writes the figures to plots/ and the numbers to
+CNN/results/results.json:
 
   1. Guessing entropy and success rate vs attack traces, averaged over 50 keys
   2. Profiling budget: MLP/CNN trained on 1k ... 50k traces
@@ -10,11 +10,12 @@ numbers to CNN/results/results.json:
   5. CPA correlation per sample next to gradient saliency of the MLP and CNN
 
 Usage, from the repository root:
-    python CNN/experiments.py            # full run (about 30-40 min on a CPU)
-    python CNN/experiments.py --quick    # smoke test (about 1 min)
+    python CNN/experiments.py            # full run (about 20 min on a CPU)
+    python CNN/experiments.py --quick    # smoke test (about 1 min), writes to *_quick files
     python CNN/experiments.py --plot     # redraw figures from results.json
-    python CNN/experiments.py --seeds 5  # repeat the profiling-budget sweep with
-                                         # seeds 1..4 (seed 0 = main run) for error bars
+    python CNN/experiments.py --seeds 5  # repeat the profiling-budget sweep with seeds 1..4
+                                         # (seed 0 = main run) for error bars, about 4-5 h
+    python CNN/experiments.py --poster   # redraw figures with larger text for the poster
 """
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ import time
 from pathlib import Path
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+if hasattr(sys.stdout, "reconfigure"):          # Windows consoles cannot print σ otherwise
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -35,6 +38,8 @@ import numpy as np  # noqa: E402
 import attacks.dl_common as dl  # noqa: E402
 
 FIG_DIR = ROOT / "plots"
+POSTER_DIR = ROOT / "paper" / "poster" / "figures"
+FIG_SCALE = 1.0      # < 1 shrinks the canvas, so all text is relatively larger (poster)
 RES_FILE = ROOT / "CNN" / "results" / "results.json"
 SEED_FILE = ROOT / "CNN" / "results" / "budget_seeds.json"
 
@@ -229,26 +234,6 @@ def cpa_profile(sets, order):
     return (prof / len(sets)).round(4).tolist()
 
 
-def run_portability(res):
-    """Experiment 4 (unprotected traces): train on one setting, attack every setting."""
-    print("\n=== portability")
-    out = res["portability"] = {"settings": list(PORT_SETTINGS), "CPA": {}, "MLP": {}, "CNN": {}}
-    sets = {name: attack_sets("unprotected", device=dev, sigma=sig, seed=7)
-            for name, (dev, sig) in PORT_SETTINGS.items()}
-    for name in PORT_SETTINGS:
-        out["CPA"][name] = summarise(cpa_curves(sets[name], 1, [dl.POI]))["n90"]
-    for ti, (train_name, (dev, sig)) in enumerate(PORT_SETTINGS.items()):
-        Xp, pp, kp = dl.make_traces(max(PROF_SIZES), sigma=sig, device=dev,
-                                    gen=np.random.default_rng(2000 + ti), **dl.SCENARIOS["unprotected"])
-        for kind in ("MLP", "CNN"):
-            prof = Profiled(kind, Xp, pp ^ kp)
-            row = {a: summarise(dl_curves(prof, sets[a]))["n90"] for a in PORT_SETTINGS}
-            out[kind][train_name] = row
-            print(f"  {kind} trained on {train_name}: {row}")
-    save(res)
-
-
-# ------------------------------------------------------------------ figures
 def run_seed_repeats(res, n_seeds):
     """Repeat the profiling-budget sweep with new seeds for both the network
     initialisation and the profiling set. Seed 0 is copied from the main run;
@@ -283,19 +268,43 @@ def run_seed_repeats(res, n_seeds):
     return out
 
 
+def run_portability(res):
+    """Experiment 4 (unprotected traces): train on one setting, attack every setting."""
+    print("\n=== portability")
+    out = res["portability"] = {"settings": list(PORT_SETTINGS), "CPA": {}, "MLP": {}, "CNN": {}}
+    sets = {name: attack_sets("unprotected", device=dev, sigma=sig, seed=7)
+            for name, (dev, sig) in PORT_SETTINGS.items()}
+    for name in PORT_SETTINGS:
+        out["CPA"][name] = summarise(cpa_curves(sets[name], 1, [dl.POI]))["n90"]
+    for ti, (train_name, (dev, sig)) in enumerate(PORT_SETTINGS.items()):
+        Xp, pp, kp = dl.make_traces(max(PROF_SIZES), sigma=sig, device=dev,
+                                    gen=np.random.default_rng(2000 + ti), **dl.SCENARIOS["unprotected"])
+        for kind in ("MLP", "CNN"):
+            prof = Profiled(kind, Xp, pp ^ kp)
+            row = {a: summarise(dl_curves(prof, sets[a]))["n90"] for a in PORT_SETTINGS}
+            out[kind][train_name] = row
+            print(f"  {kind} trained on {train_name}: {row}")
+    save(res)
+
+
+# ------------------------------------------------------------------ figures
 def fmt_n90(v):
     return f">{N_ATTACK}" if v is None else str(v)
+
+
+def _fs(w, h):
+    return (w * FIG_SCALE, h * FIG_SCALE)
 
 
 def plot_all(res):
     plt.rcParams.update({"font.size": 10, "axes.grid": True, "grid.alpha": 0.3,
                          "axes.spines.top": False, "axes.spines.right": False})
-    FIG_DIR.mkdir(exist_ok=True)
+    FIG_DIR.mkdir(parents=True, exist_ok=True)
     scns = list(res["scenarios"])
     cp = res["checkpoints"]
 
     # 1. GE and SR curves
-    fig, axes = plt.subplots(2, len(scns), figsize=(4 * len(scns), 6.5), sharex=True,
+    fig, axes = plt.subplots(2, len(scns), figsize=_fs(4 * len(scns), 6.5), sharex=True,
                              sharey="row", layout="constrained")
     for j, scn in enumerate(scns):
         for m in METHODS:
@@ -317,7 +326,7 @@ def plot_all(res):
 
     # 2. profiling budget (median and min-max over seeds when budget_seeds.json exists)
     seeds = json.loads(SEED_FILE.read_text()) if SEED_FILE.exists() else None
-    fig, axes = plt.subplots(2, len(scns), figsize=(4 * len(scns), 6.4), sharey="row",
+    fig, axes = plt.subplots(2, len(scns), figsize=_fs(4 * len(scns), 6.4), sharey="row",
                              sharex=True, layout="constrained")
     top = res["n_attack"] * 2
     n_runs = 1
@@ -348,29 +357,30 @@ def plot_all(res):
                     r = int((v < top).sum())
                     if 0 < r < len(v):
                         ax.annotate(f"{r}/{len(v)}", (xx, top), textcoords="offset points",
-                                    xytext=(0, 7 + 9 * k), ha="center", fontsize=6.5,
+                                    xytext=(0, -14 - 10 * k), ha="center", fontsize=6.5,
                                     color=COLORS[kind])
         for m, ls in [("CPA", "--"), ("CPA (blind)", ":")]:
             v = S["curves"][m]["n90"]
             if v is not None:
-                ax.axhline(v, color=COLORS[m], ls=ls, label=f"{m} (no profiling)")
+                ax.axhline(v, color=COLORS[m], ls=ls, label=m)
             axg.axhline(S["curves"][m]["ge"][-1], color=COLORS[m], ls=ls)
         ax.axhline(top, color="gray", lw=0.6)
         ax.set(xscale="log", yscale="log", title=scn)
         axg.set(yscale="symlog", xlabel="Profiling traces")
         axg.set_ylim(0, 160)
-        ax.legend(fontsize=7, loc="best")
-    axes[0, 0].set_ylabel(f"Attack traces for 90 % success\n(top line = not reached in {res['n_attack']})")
-    axes[1, 0].set_ylabel(f"Guessing entropy at {res['n_attack']} traces")
+    h, l = axes[0, 0].get_legend_handles_labels()       # the last panel has room
+    axes[0, -1].legend(h, l, fontsize=8, loc="center")
+    axes[0, 0].set_ylabel("N90 (attack traces)\ntop = not reached")
+    axes[1, 0].set_ylabel(f"GE at {res['n_attack']:,} traces")
     note = f"median and min-max over {n_runs} training seeds" if n_runs > 1 else "single training run"
-    fig.suptitle(f"Profiling budget ({note}; k/n = runs that reached 90 %)")
+    fig.suptitle(f"Profiling budget ({note}; k/n = runs reaching 90 %)")
     fig.savefig(FIG_DIR / "profiling_budget.png", dpi=300)
     plt.close(fig)
 
     # 3. portability
     P = res["portability"]
     names = P["settings"]
-    fig, axes = plt.subplots(1, 3, figsize=(14, 4), layout="constrained",
+    fig, axes = plt.subplots(1, 3, figsize=_fs(14, 4.8), layout="constrained",
                              gridspec_kw={"width_ratios": [4, 4, 1.4]})
     for ax, kind in zip(axes[:2], ("MLP", "CNN")):
         M = np.array([[P[kind][t][a] if P[kind][t][a] is not None else np.nan for a in names] for t in names],
@@ -379,9 +389,9 @@ def plot_all(res):
         for i in range(len(names)):
             for j in range(len(names)):
                 v = P[kind][names[i]][names[j]]
-                ax.text(j, i, fmt_n90(v), ha="center", va="center",
+                ax.text(j, i, ">5k" if v is None else str(v), ha="center", va="center",
                         color="white" if v is None or v > 100 else "black", fontsize=9)
-        ax.set_xticks(range(len(names)), names, rotation=20)
+        ax.set_xticks(range(len(names)), names, rotation=35, ha="right")
         ax.set_yticks(range(len(names)), names)
         ax.set(xlabel="Attacked setting", ylabel="Profiled on", title=f"{kind}: N90")
         ax.grid(False)
@@ -389,7 +399,7 @@ def plot_all(res):
     axes[2].imshow(np.log10([[v if v is not None else top] for v in cpa]), cmap="viridis_r",
                    vmin=0, vmax=np.log10(top))
     for i, v in enumerate(cpa):
-        axes[2].text(0, i, fmt_n90(v), ha="center", va="center", color="black", fontsize=9)
+        axes[2].text(0, i, ">5k" if v is None else str(v), ha="center", va="center", color="black", fontsize=9)
     axes[2].set_xticks([0], ["no profiling"])
     axes[2].set_yticks(range(len(names)), names)
     axes[2].set(title="CPA: N90", xlabel="")
@@ -399,7 +409,7 @@ def plot_all(res):
     plt.close(fig)
 
     # 4. CPA correlation vs saliency
-    fig, axes = plt.subplots(len(scns), 3, figsize=(12, 2.3 * len(scns)), sharex=True,
+    fig, axes = plt.subplots(len(scns), 3, figsize=_fs(12, 2.3 * len(scns)), sharex=True,
                              layout="constrained")
     x = np.arange(18)
     for i, scn in enumerate(scns):
@@ -425,7 +435,7 @@ def plot_all(res):
     plt.close(fig)
 
     # 5. one-glance summary: N90 per scenario and method
-    fig, ax = plt.subplots(figsize=(7.5, 4.2), layout="constrained")
+    fig, ax = plt.subplots(figsize=(7.5, 4.2), layout="constrained")   # already poster-sized
     M = np.array([[res["scenarios"][s]["curves"][m]["n90"] or top for m in METHODS] for s in scns], float)
     ax.imshow(np.log10(M), cmap="RdYlGn_r", vmin=1, vmax=np.log10(top), aspect="auto")
     for i, s in enumerate(scns):
@@ -433,7 +443,9 @@ def plot_all(res):
             c = res["scenarios"][s]["curves"][m]
             txt = (f"{c['n90']:,}" if c["n90"] is not None
                    else f"not reached\nGE {c['ge'][-1]:.1f}")
+            dark = c["n90"] is None or c["n90"] >= 2000
             ax.text(j, i, txt, ha="center", va="center", fontsize=10,
+                    color="white" if dark else "black",
                     fontweight="bold" if c["n90"] is not None else "normal")
     ax.set_xticks(range(len(METHODS)), [f"{m}\n({'no profiling' if 'CPA' in m else '50k profiling'})"
                                          for m in METHODS])
@@ -462,12 +474,18 @@ def save(res):
 
 
 def main():
-    global N_KEYS, N_ATTACK, CHECKPOINTS, PROF_SIZES, EPOCHS, SAL_TRACES, SEED_FILE
+    global N_KEYS, N_ATTACK, CHECKPOINTS, PROF_SIZES, EPOCHS, SAL_TRACES, SEED_FILE, RES_FILE, FIG_DIR, FIG_SCALE
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="small smoke test")
     ap.add_argument("--plot", action="store_true", help="only redraw figures from results.json")
+    ap.add_argument("--poster", action="store_true",
+                    help="redraw figures with larger text into paper/poster/figures")
     ap.add_argument("--seeds", type=int, default=0, help="repeat the budget sweep with this many seeds")
     args = ap.parse_args()
+    if args.poster:
+        FIG_DIR, FIG_SCALE = POSTER_DIR, 0.62
+        plot_all(json.loads(RES_FILE.read_text()))
+        return
     if args.plot:
         res = json.loads(RES_FILE.read_text())
         plot_all(res)
@@ -485,7 +503,10 @@ def main():
         if not args.quick:
             plot_all(res)
         return
-    if args.quick:
+    if args.quick:                           # smoke test: never touches the real results
+        RES_FILE = RES_FILE.with_name("results_quick.json")
+        FIG_DIR = FIG_DIR / "quick"
+        SEED_FILE = SEED_FILE.with_name("budget_seeds_quick.json")
         N_KEYS, N_ATTACK, EPOCHS, SAL_TRACES = 4, 300, 5, 200
         CHECKPOINTS = [c for c in CHECKPOINTS if c <= N_ATTACK]
         PROF_SIZES = [1000, 3000]
