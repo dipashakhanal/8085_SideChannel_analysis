@@ -34,7 +34,7 @@ CNN/results/             saved numbers (results.json, budget_seeds.json)
 plots.py                 simulated-trace figure
 plots/                   all figures
 8085_SCA_Analysis.ipynb  walkthrough: simulator, CPA checks, and every result plot explained
-paper/                   short paper summary and the A2 poster
+paper/paper.md           one-page paper summary
 ```
 
 ## Quick start

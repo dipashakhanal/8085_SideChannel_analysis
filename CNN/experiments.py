@@ -15,7 +15,6 @@ Usage, from the repository root:
     python CNN/experiments.py --plot     # redraw figures from results.json
     python CNN/experiments.py --seeds 5  # repeat the profiling-budget sweep with seeds 1..4
                                          # (seed 0 = main run) for error bars, about 4-5 h
-    python CNN/experiments.py --poster   # redraw figures with larger text for the poster
 """
 from __future__ import annotations
 
@@ -38,8 +37,6 @@ import numpy as np  # noqa: E402
 import attacks.dl_common as dl  # noqa: E402
 
 FIG_DIR = ROOT / "plots"
-POSTER_DIR = ROOT / "paper" / "poster" / "figures"
-FIG_SCALE = 1.0      # < 1 shrinks the canvas, so all text is relatively larger (poster)
 RES_FILE = ROOT / "CNN" / "results" / "results.json"
 SEED_FILE = ROOT / "CNN" / "results" / "budget_seeds.json"
 
@@ -292,10 +289,6 @@ def fmt_n90(v):
     return f">{N_ATTACK}" if v is None else str(v)
 
 
-def _fs(w, h):
-    return (w * FIG_SCALE, h * FIG_SCALE)
-
-
 def plot_all(res):
     plt.rcParams.update({"font.size": 10, "axes.grid": True, "grid.alpha": 0.3,
                          "axes.spines.top": False, "axes.spines.right": False})
@@ -304,7 +297,7 @@ def plot_all(res):
     cp = res["checkpoints"]
 
     # 1. GE and SR curves
-    fig, axes = plt.subplots(2, len(scns), figsize=_fs(4 * len(scns), 6.5), sharex=True,
+    fig, axes = plt.subplots(2, len(scns), figsize=(4 * len(scns), 6.5), sharex=True,
                              sharey="row", layout="constrained")
     for j, scn in enumerate(scns):
         for m in METHODS:
@@ -326,7 +319,7 @@ def plot_all(res):
 
     # 2. profiling budget (median and min-max over seeds when budget_seeds.json exists)
     seeds = json.loads(SEED_FILE.read_text()) if SEED_FILE.exists() else None
-    fig, axes = plt.subplots(2, len(scns), figsize=_fs(4 * len(scns), 6.4), sharey="row",
+    fig, axes = plt.subplots(2, len(scns), figsize=(4 * len(scns), 6.4), sharey="row",
                              sharex=True, layout="constrained")
     top = res["n_attack"] * 2
     n_runs = 1
@@ -380,7 +373,7 @@ def plot_all(res):
     # 3. portability
     P = res["portability"]
     names = P["settings"]
-    fig, axes = plt.subplots(1, 3, figsize=_fs(14, 4.8), layout="constrained",
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4.8), layout="constrained",
                              gridspec_kw={"width_ratios": [4, 4, 1.4]})
     for ax, kind in zip(axes[:2], ("MLP", "CNN")):
         M = np.array([[P[kind][t][a] if P[kind][t][a] is not None else np.nan for a in names] for t in names],
@@ -409,7 +402,7 @@ def plot_all(res):
     plt.close(fig)
 
     # 4. CPA correlation vs saliency
-    fig, axes = plt.subplots(len(scns), 3, figsize=_fs(12, 2.3 * len(scns)), sharex=True,
+    fig, axes = plt.subplots(len(scns), 3, figsize=(12, 2.3 * len(scns)), sharex=True,
                              layout="constrained")
     x = np.arange(18)
     for i, scn in enumerate(scns):
@@ -435,7 +428,7 @@ def plot_all(res):
     plt.close(fig)
 
     # 5. one-glance summary: N90 per scenario and method
-    fig, ax = plt.subplots(figsize=(7.5, 4.2), layout="constrained")   # already poster-sized
+    fig, ax = plt.subplots(figsize=(7.5, 4.2), layout="constrained")
     M = np.array([[res["scenarios"][s]["curves"][m]["n90"] or top for m in METHODS] for s in scns], float)
     ax.imshow(np.log10(M), cmap="RdYlGn_r", vmin=1, vmax=np.log10(top), aspect="auto")
     for i, s in enumerate(scns):
@@ -474,18 +467,12 @@ def save(res):
 
 
 def main():
-    global N_KEYS, N_ATTACK, CHECKPOINTS, PROF_SIZES, EPOCHS, SAL_TRACES, SEED_FILE, RES_FILE, FIG_DIR, FIG_SCALE
+    global N_KEYS, N_ATTACK, CHECKPOINTS, PROF_SIZES, EPOCHS, SAL_TRACES, SEED_FILE, RES_FILE, FIG_DIR
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="small smoke test")
     ap.add_argument("--plot", action="store_true", help="only redraw figures from results.json")
-    ap.add_argument("--poster", action="store_true",
-                    help="redraw figures with larger text into paper/poster/figures")
     ap.add_argument("--seeds", type=int, default=0, help="repeat the budget sweep with this many seeds")
     args = ap.parse_args()
-    if args.poster:
-        FIG_DIR, FIG_SCALE = POSTER_DIR, 0.62
-        plot_all(json.loads(RES_FILE.read_text()))
-        return
     if args.plot:
         res = json.loads(RES_FILE.read_text())
         plot_all(res)
