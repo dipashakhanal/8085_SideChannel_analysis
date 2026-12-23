@@ -9,23 +9,40 @@ CNN/results/results.json:
   4. Portability: train on one noise level / device, attack another
   5. CPA correlation per sample next to gradient saliency of the MLP and CNN
 
+Which training epoch a network keeps: after every epoch it is scored on a
+separate set of SELECT_KEYS fixed keys with SELECT_TRACES traces each (same
+scenario, noise and device as its profiling set), by mean key rank and then by
+mean negative log-likelihood of the true class. The best epoch is kept.
+Training runs for at least MIN_EPOCHS and stops after PATIENCE epochs without a
+better score. These traces are in addition to the profiling budget. Validation
+loss is not used: under masking it stays near chance and does not follow key
+rank (see CNN/results/patience_notes.md).
+
 Usage, from the repository root:
-    python CNN/experiments.py            # full run (about 20 min on a CPU)
+    python CNN/experiments.py            # full run, a few hours on a CPU
     python CNN/experiments.py --quick    # smoke test (about 1 min), writes to *_quick files
     python CNN/experiments.py --plot     # redraw figures from results.json
-    python CNN/experiments.py --seeds 5  # repeat the profiling-budget sweep with seeds 1..4
-                                         # (seed 0 = main run) for error bars, about 4-5 h
+    python CNN/experiments.py --seeds 5 --jobs 4
+                                         # repeat the profiling-budget sweep with seeds 1..4
+                                         # (seed 0 = main run) for error bars
+
+TensorFlow runs on one thread unless the thread variables are already set,
+because the thread count changes the rounding and with it the results.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing
 import os
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+for _var in ("TF_NUM_INTRAOP_THREADS", "TF_NUM_INTEROP_THREADS", "OMP_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")            # read when TensorFlow is first imported
 if hasattr(sys.stdout, "reconfigure"):          # Windows consoles cannot print σ otherwise
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +64,8 @@ CHECKPOINTS = [1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70, 100, 150, 200, 300, 500,
                700, 1000, 1500, 2000, 3000, 5000]
 PROF_SIZES = [1000, 2000, 5000, 10000, 20000, 50000]
 EPOCHS, PATIENCE, BATCH = 150, 15, 256
+MIN_EPOCHS = 30
+SELECT_KEYS, SELECT_TRACES, SELECT_SEED = 20, 2000, 777     # held-out set that picks the epoch
 SAL_TRACES = 2000
 
 METHODS = ["CPA", "CPA (blind)", "MLP", "CNN"]
@@ -84,7 +103,7 @@ def build(kind: str, n_in: int):
 class Profiled:
     """A trained network together with the input scaling learned on its profiling set."""
 
-    def __init__(self, kind, X, y, seed=0):
+    def __init__(self, kind, X, y, held_out, seed=0):
         import tensorflow as tf
         from tensorflow import keras
         self.kind = kind
@@ -96,13 +115,31 @@ class Profiled:
         self.model = build(kind, X.shape[1])
         self.model.compile(optimizer=keras.optimizers.Adam(1e-3),
                            loss="sparse_categorical_crossentropy")
+        Xh = np.concatenate([Xa for Xa, _, _ in held_out])
+        best = {"score": (np.inf, np.inf), "epoch": 0, "weights": None}
+
+        def select(epoch, logs):
+            e = epoch + 1
+            score = self.score(Xh, held_out)
+            if score < best["score"]:
+                best.update(score=score, epoch=e, weights=self.model.get_weights())
+            elif e >= MIN_EPOCHS and e - best["epoch"] >= PATIENCE:
+                self.model.stop_training = True
+
         t = time.perf_counter()
         hist = self.model.fit(self.prep(X), y, epochs=EPOCHS, batch_size=BATCH,
                               validation_split=0.1, verbose=0,
-                              callbacks=[keras.callbacks.EarlyStopping(
-                                  patience=PATIENCE, restore_best_weights=True)])
+                              callbacks=[keras.callbacks.LambdaCallback(on_epoch_end=select)])
+        self.model.set_weights(best["weights"])
         self.train_time = time.perf_counter() - t
-        self.epochs = len(hist.history["loss"])
+        self.epochs, self.best_epoch = len(hist.history["loss"]), best["epoch"]
+
+    def score(self, Xh, held_out):
+        """(mean key rank, mean negative log-likelihood) on the held-out keys; lower is better."""
+        P = np.split(self.predict(Xh), np.cumsum([len(pt) for _, pt, _ in held_out])[:-1])
+        rank = [dl.dl_ranks(p, pt, k, [len(pt)])[0] for p, (_, pt, k) in zip(P, held_out)]
+        nll = [-np.log(p[np.arange(len(pt)), pt ^ k] + 1e-30).mean() for p, (_, pt, k) in zip(P, held_out)]
+        return round(float(np.mean(rank)), 3), round(float(np.mean(nll)), 5)
 
     def prep(self, X):
         Z = (X - self.mu) / self.sd
@@ -130,6 +167,14 @@ def attack_sets(scn, device="A", sigma=SIGMA, seed=1):
     g = np.random.default_rng(seed)
     return [dl.make_traces(N_ATTACK, key=k, sigma=sigma, device=device, gen=g, **dl.SCENARIOS[scn])[:2] + (k,)
             for k in attack_keys()]
+
+
+def selection_sets(scn, device="A", sigma=SIGMA):
+    """Traces that only choose the training epoch; never used for a reported number."""
+    g = np.random.default_rng(SELECT_SEED)
+    keys = [int(k) for k in g.integers(0, 256, SELECT_KEYS)]
+    return [dl.make_traces(SELECT_TRACES, key=k, sigma=sigma, device=device, gen=g,
+                           **dl.SCENARIOS[scn])[:2] + (k,) for k in keys]
 
 
 def known_poi(scn):
@@ -183,14 +228,16 @@ def run_scenarios(res):
         gp = np.random.default_rng(1000 + si)
         Xp, pp, kp = dl.make_traces(max(PROF_SIZES), sigma=SIGMA, gen=gp, **dl.SCENARIOS[scn])
         yp = pp ^ kp
+        held_out = selection_sets(scn)
         for kind in ("MLP", "CNN"):
             for n in PROF_SIZES:
-                prof = Profiled(kind, Xp[:n], yp[:n])
+                prof = Profiled(kind, Xp[:n], yp[:n], held_out)
                 s = summarise(dl_curves(prof, sets))
                 out["budget"][kind][str(n)] = {"n90": s["n90"], "ge_at_max": s["ge"][-1],
-                                               "train_s": round(prof.train_time, 2), "epochs": prof.epochs}
+                                               "train_s": round(prof.train_time, 2), "epochs": prof.epochs,
+                                               "best_epoch": prof.best_epoch}
                 print(f"  {kind} {n:6d} traces: N90={s['n90']}  GE@{N_ATTACK}={s['ge'][-1]:.2f}"
-                      f"  train {prof.train_time:.1f}s ({prof.epochs} ep)")
+                      f"  train {prof.train_time:.1f}s ({prof.epochs} ep, kept {prof.best_epoch})", flush=True)
             # the largest budget is the main result
             out["curves"][kind] = s
             X, pt, k = sets[0]
@@ -231,37 +278,57 @@ def cpa_profile(sets, order):
     return (prof / len(sets)).round(4).tolist()
 
 
-def run_seed_repeats(res, n_seeds):
+_CACHE = {}                                      # attack and selection sets, per process
+
+
+def _init_worker(settings):
+    globals().update(settings)                   # a --quick run changes the sizes
+
+
+def seed_cell(seed, scn, kind, n):
+    """One model of the seed sweep: N90 and GE at the largest number of attack traces."""
+    if scn not in _CACHE:
+        _CACHE[scn] = attack_sets(scn), selection_sets(scn)
+    sets, held_out = _CACHE[scn]
+    si = list(dl.SCENARIOS).index(scn)
+    gp = np.random.default_rng(1000 + si + 100 * seed)
+    Xp, pp, kp = dl.make_traces(max(PROF_SIZES), sigma=SIGMA, gen=gp, **dl.SCENARIOS[scn])
+    prof = Profiled(kind, Xp[:n], (pp ^ kp)[:n], held_out, seed=seed)
+    s = summarise(dl_curves(prof, sets))
+    return {"n90": s["n90"], "ge_at_max": s["ge"][-1]}, prof.train_time
+
+
+def run_seed_repeats(res, n_seeds, jobs=1):
     """Repeat the profiling-budget sweep with new seeds for both the network
     initialisation and the profiling set. Seed 0 is copied from the main run;
     the attack sets (50 keys) are the same for every seed. Saved after every
     model, and a rerun skips what is already there."""
     out = json.loads(SEED_FILE.read_text()) if SEED_FILE.exists() else {}
-    for si, scn in enumerate(dl.SCENARIOS):
+    for scn in dl.SCENARIOS:
         S = out.setdefault(scn, {"MLP": {}, "CNN": {}})
         for kind in ("MLP", "CNN"):
             for n in PROF_SIZES:
                 b = res["scenarios"][scn]["budget"][kind][str(n)]
                 S[kind].setdefault(str(n), {"0": {"n90": b["n90"], "ge_at_max": b["ge_at_max"]}})
-    sets_cache = {}
-    for seed in range(1, n_seeds):
-        for si, scn in enumerate(dl.SCENARIOS):
-            gp = np.random.default_rng(1000 + si + 100 * seed)
-            Xp, pp, kp = dl.make_traces(max(PROF_SIZES), sigma=SIGMA, gen=gp, **dl.SCENARIOS[scn])
-            yp = pp ^ kp
-            for kind in ("MLP", "CNN"):
-                for n in PROF_SIZES:
-                    cell = out[scn][kind][str(n)]
-                    if str(seed) in cell:
-                        continue
-                    if scn not in sets_cache:
-                        sets_cache[scn] = attack_sets(scn)
-                    prof = Profiled(kind, Xp[:n], yp[:n], seed=seed)
-                    s = summarise(dl_curves(prof, sets_cache[scn]))
-                    cell[str(seed)] = {"n90": s["n90"], "ge_at_max": s["ge"][-1]}
-                    print(f"seed {seed} {scn:16s} {kind} {n:6d}: N90={s['n90']}  "
-                          f"GE={s['ge'][-1]:.2f}  ({prof.train_time:.0f}s)", flush=True)
-                    SEED_FILE.write_text(json.dumps(out, indent=1))
+    todo = [(seed, scn, kind, n) for seed in range(1, n_seeds) for scn in dl.SCENARIOS
+            for kind in ("MLP", "CNN") for n in PROF_SIZES if str(seed) not in out[scn][kind][str(n)]]
+    names = ("N_KEYS", "N_ATTACK", "CHECKPOINTS", "PROF_SIZES", "EPOCHS", "MIN_EPOCHS",
+             "SELECT_KEYS", "SELECT_TRACES")
+    with ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn"),
+                             initializer=_init_worker,
+                             initargs=({k: globals()[k] for k in names},)) as pool:
+        futures = {pool.submit(seed_cell, *t): t for t in todo}
+        for f in as_completed(futures):
+            seed, scn, kind, n = futures[f]
+            cell, train_s = f.result()
+            out[scn][kind][str(n)][str(seed)] = cell
+            print(f"seed {seed} {scn:16s} {kind} {n:6d}: N90={cell['n90']}  "
+                  f"GE={cell['ge_at_max']:.2f}  ({train_s:.0f}s)", flush=True)
+            for by_kind in out.values():                  # same order whatever finishes first
+                for by_size in by_kind.values():
+                    for k, v in by_size.items():
+                        by_size[k] = dict(sorted(v.items()))
+            SEED_FILE.write_text(json.dumps(out, indent=1))
     return out
 
 
@@ -276,8 +343,9 @@ def run_portability(res):
     for ti, (train_name, (dev, sig)) in enumerate(PORT_SETTINGS.items()):
         Xp, pp, kp = dl.make_traces(max(PROF_SIZES), sigma=sig, device=dev,
                                     gen=np.random.default_rng(2000 + ti), **dl.SCENARIOS["unprotected"])
+        held_out = selection_sets("unprotected", device=dev, sigma=sig)
         for kind in ("MLP", "CNN"):
-            prof = Profiled(kind, Xp, pp ^ kp)
+            prof = Profiled(kind, Xp, pp ^ kp, held_out)
             row = {a: summarise(dl_curves(prof, sets[a]))["n90"] for a in PORT_SETTINGS}
             out[kind][train_name] = row
             print(f"  {kind} trained on {train_name}: {row}")
@@ -290,7 +358,7 @@ def fmt_n90(v):
 
 
 def plot_all(res):
-    plt.rcParams.update({"font.size": 10, "axes.grid": True, "grid.alpha": 0.3,
+    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10, "axes.grid": True, "grid.alpha": 0.3,
                          "axes.spines.top": False, "axes.spines.right": False})
     FIG_DIR.mkdir(parents=True, exist_ok=True)
     scns = list(res["scenarios"])
@@ -350,7 +418,7 @@ def plot_all(res):
                     r = int((v < top).sum())
                     if 0 < r < len(v):
                         ax.annotate(f"{r}/{len(v)}", (xx, top), textcoords="offset points",
-                                    xytext=(0, -14 - 10 * k), ha="center", fontsize=6.5,
+                                    xytext=(-5, -14 - 10 * k), ha="right", fontsize=6.5,
                                     color=COLORS[kind])
         for m, ls in [("CPA", "--"), ("CPA (blind)", ":")]:
             v = S["curves"][m]["n90"]
@@ -359,7 +427,8 @@ def plot_all(res):
             axg.axhline(S["curves"][m]["ge"][-1], color=COLORS[m], ls=ls)
         ax.axhline(top, color="gray", lw=0.6)
         ax.set(xscale="log", yscale="log", title=scn)
-        axg.set(yscale="symlog", xlabel="Profiling traces")
+        axg.set(yscale="symlog",
+                xlabel=f"Training traces (+{SELECT_KEYS * SELECT_TRACES // 1000}k selection)")
         axg.set_ylim(0, 160)
     h, l = axes[0, 0].get_legend_handles_labels()       # the last panel has room
     axes[0, -1].legend(h, l, fontsize=8, loc="center")
@@ -468,10 +537,12 @@ def save(res):
 
 def main():
     global N_KEYS, N_ATTACK, CHECKPOINTS, PROF_SIZES, EPOCHS, SAL_TRACES, SEED_FILE, RES_FILE, FIG_DIR
+    global MIN_EPOCHS, SELECT_KEYS, SELECT_TRACES
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="small smoke test")
     ap.add_argument("--plot", action="store_true", help="only redraw figures from results.json")
     ap.add_argument("--seeds", type=int, default=0, help="repeat the budget sweep with this many seeds")
+    ap.add_argument("--jobs", type=int, default=1, help="models trained at once in the seed sweep")
     args = ap.parse_args()
     if args.plot:
         res = json.loads(RES_FILE.read_text())
@@ -483,9 +554,10 @@ def main():
         if args.quick:                       # smoke test of the seed loop
             SEED_FILE = SEED_FILE.with_name("budget_seeds_quick.json")
             N_KEYS, N_ATTACK, EPOCHS, PROF_SIZES = 2, 300, 2, [1000, 2000]
+            MIN_EPOCHS, SELECT_KEYS, SELECT_TRACES = 1, 2, 200
             CHECKPOINTS = [c for c in CHECKPOINTS if c <= N_ATTACK]
         t = time.perf_counter()
-        run_seed_repeats(res, args.seeds)
+        run_seed_repeats(res, args.seeds, args.jobs)
         print(f"seed repeats done in {time.perf_counter() - t:.0f}s")
         if not args.quick:
             plot_all(res)
@@ -495,12 +567,16 @@ def main():
         FIG_DIR = FIG_DIR / "quick"
         SEED_FILE = SEED_FILE.with_name("budget_seeds_quick.json")
         N_KEYS, N_ATTACK, EPOCHS, SAL_TRACES = 4, 300, 5, 200
+        MIN_EPOCHS, SELECT_KEYS, SELECT_TRACES = 2, 4, 300
         CHECKPOINTS = [c for c in CHECKPOINTS if c <= N_ATTACK]
         PROF_SIZES = [1000, 3000]
         PORT_SETTINGS.pop("A, σ=0.5")
         PORT_SETTINGS.pop("A, σ=2")
     res = {"sigma": SIGMA, "n_keys": N_KEYS, "n_attack": N_ATTACK, "checkpoints": CHECKPOINTS,
-           "prof_sizes": PROF_SIZES, "epochs_max": EPOCHS, "patience": PATIENCE}
+           "prof_sizes": PROF_SIZES, "epochs_max": EPOCHS, "patience": PATIENCE,
+           "epoch_selection": {"rule": "best key rank, then NLL, on held-out keys",
+                               "min_epochs": MIN_EPOCHS, "keys": SELECT_KEYS,
+                               "traces_per_key": SELECT_TRACES, "seed": SELECT_SEED}}
     t = time.perf_counter()
     run_scenarios(res)
     run_portability(res)
